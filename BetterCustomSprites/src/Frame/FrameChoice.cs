@@ -205,8 +205,8 @@ public static class FrameChoice
         // dead 只认无前缀的 _acs_dead / _acs_die（与 PlayState.IsDeadState 同一判据）。
         // 尸体姿态不该跟着 snow / married / override 差分走 —— 那套是给活人动作准备的，
         // 跟着走会出现「状态判成 dead、却选不到片 → 每帧回退 idle」的抖动。
-        // 没有 dead 片时回落到 die 片本身：同一份 SpriteData，渲染端把帧序号钉在末帧
-        // （IsDeadHold），于是尸体就这么定格着，不回 idle、也不再重播一遍倒地。
+        // 有 dead 片就用它（播一遍 → 定格末帧，玩家尸体）；只有 die 片则继续用 die，
+        // 此时 clip 没变、早已在末帧，渲染端第一帧就判定格（停在倒地动作的最后一帧）。
         if (state == "dead") {
             if (suffixes.TryGetValue(PlayState.DeadKey, out var deadClip) && deadClip is not null) {
                 return deadClip;

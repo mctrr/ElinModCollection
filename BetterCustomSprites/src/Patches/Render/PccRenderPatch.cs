@@ -158,9 +158,9 @@ internal class PccRenderPatch
 
         // 静态单帧 skin 不推进动画计时
         if (data.frame > 1) {
-            if (PlayState.IsDeadHold(owner)) {
-                // 尸体定格在倒地动作末帧：与 NPC 路径（RenderFramePatch）同一条语义，
-                // 否则 dead 态会拿同一份 clip 从第 0 帧再倒一遍。
+            if (PlayState.HoldDead(
+                owner, data.frame, SpriteIndexRef(__instance), SpriteTimerRef(__instance), data.time)) {
+                // 尸体定格：dead 片播到末帧就停住（与 NPC 路径同一条语义）
                 SpriteTimerRef(__instance) = 0f;
                 SpriteIndexRef(__instance) = data.frame - 1;
             }

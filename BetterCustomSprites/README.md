@@ -62,7 +62,7 @@ Skin/ 或 Texture/
 | hurt | 受击 | `_acs_hurt` |
 | revive | 复活（播完回到底图） | `_acs_revive` |
 | die | 死亡倒地（播一轮后转入 `dead`；没这片就是旧行为） | `_acs_die` |
-| dead | 尸体姿态（持续到复活；单帧=定格，全透明=不显示；没这片走旧版躺姿） | `_acs_dead` |
+| dead | 尸体姿态：和 die 一样播一遍后定格在末帧（玩家死了尸体留在场上用） | `_acs_dead` |
 | move | 移动中 | `_acs_move` |
 | cmove | 战斗中移动（不做就用 `move`） | `_acs_cmove` |
 | greet / greet1-4 | NPC 看见玩家打招呼 | `_acs_greet`、`_acs_greet1`… |

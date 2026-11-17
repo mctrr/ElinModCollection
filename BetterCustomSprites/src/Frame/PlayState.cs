@@ -160,61 +160,66 @@ public static class PlayState
     /// <summary>倒地动作片 <c>_acs_die</c> 的 suffixes 键。</summary>
     internal const string DieKey = "_acs_die";
 
-    /// <summary>尸体怎么画。</summary>
-    private enum DeadVisual
-    {
-        /// <summary>没有 die / dead 片：走旧行为（idle 图 + ApplyDeadOrSleepPose 的躺姿）。</summary>
-        None,
-
-        /// <summary>有 <c>_acs_dead</c>：直接用它当尸体。</summary>
-        DeadClip,
-
-        /// <summary>只有 <c>_acs_die</c>：停在倒地动作的末帧，不重播、也不回躺姿。</summary>
-        HoldDie,
-    }
+    /// <summary>dead 片已经播到末帧、进入定格（mapStr 纯标记，复活时清）。</summary>
+    private const string DeadHeldKey = "acs_dead_held";
 
     /// <summary>
-    /// 死透了没有、以及这张皮打算怎么表现尸体。
-    /// 只在尸体上走到 <c>ResolveSuffixes</c>（活人第一行就返回 None）。
+    /// 这张皮的死亡表现：有 <c>_acs_dead</c>（玩家尸体，播完定格）或只有 <c>_acs_die</c>
+    /// （倒下动作）都算由 ACS 接管；两个都没有则走旧行为（idle 图 + 自动躺姿）。
     ///
-    /// 只认无前缀的 <c>_acs_dead</c> / <c>_acs_die</c>：<see cref="GetState"/> 拿不到 snow 参数，
-    /// 没法在状态判定里精确复现选片的前缀链，所以雪地 / 已婚的差分尸体片不在支持范围内。
+    /// 只认无前缀的两支：<see cref="GetState"/> 拿不到 snow 参数，没法在状态判定里精确复现
+    /// 选片的前缀链，所以雪地 / 已婚的差分尸体片不在支持范围内。
     /// </summary>
-    private static DeadVisual ResolveDeadVisual(Chara? chara)
+    public static bool IsDeadState(Chara? chara)
     {
         if (chara is null) {
-            return DeadVisual.None;
+            return false;
         }
 
         try {
             if (!chara.isDead) {
-                return DeadVisual.None;
+                return false;
             }
         }
         catch (Exception) {
-            return DeadVisual.None;
+            return false;
         }
 
+        // 只在尸体上走到这里，ResolveSuffixes 的开销可以忽略（活人第一行就返回了）。
         var suffixes = SkinIndex.ResolveSuffixes(chara);
-        if (suffixes is null) {
-            return DeadVisual.None;
-        }
-
-        if (suffixes.ContainsKey(DeadKey)) {
-            return DeadVisual.DeadClip;
-        }
-
-        return suffixes.ContainsKey(DieKey) ? DeadVisual.HoldDie : DeadVisual.None;
+        return suffixes is not null
+            && (suffixes.ContainsKey(DeadKey) || suffixes.ContainsKey(DieKey));
     }
 
-    /// <summary>是否该由 ACS 接管尸体（有 dead 或 die 片）。</summary>
-    public static bool IsDeadState(Chara? chara) => ResolveDeadVisual(chara) != DeadVisual.None;
+    /// <summary>dead 片是否已经定格（播到末帧之后）。</summary>
+    public static bool IsDeadHeld(Chara? chara)
+        => chara is not null && chara.mapStr.ContainsKey(DeadHeldKey);
 
     /// <summary>
-    /// 是否要靠「冻在 die 末帧」表现尸体（画了 die 但没画 dead）。
-    /// 渲染端据此每帧把帧序号钉在末帧，不让它绕回第 0 帧重播倒地。
+    /// 尸体动画的定格判定：<c>_acs_dead</c> 和一次性动作一样**先播一遍**，播到末帧后停住
+    /// （玩家死了尸体留在场上，不能让它循环倒地）。
+    /// 返回 true = 本帧应该把帧序号钉在 <c>frame - 1</c>。
+    ///
+    /// 为什么要有 held 标记：定格时每帧都把 timer 写成 <c>-delta</c>，
+    /// 下一帧 <c>timer + delta</c> 又回到 0，光看时间永远判不出「已经播完」。
     /// </summary>
-    public static bool IsDeadHold(Chara? chara) => ResolveDeadVisual(chara) == DeadVisual.HoldDie;
+    public static bool HoldDead(Chara chara, int frame, int index, float timer, float time)
+    {
+        if (chara is null || frame <= 1 || !IsDeadState(chara)) {
+            return false;
+        }
+
+        if (chara.mapStr.ContainsKey(DeadHeldKey)) {
+            return true;
+        }
+
+        if (index < frame - 1 || timer + Core.delta < time) {
+            return false;
+        }
+
+        chara.mapStr.Set(DeadHeldKey, "1");
+        return true;
+    }
 
     /// <summary>
     /// 维护「死亡」上升沿：<c>isDead</c> 由 false 变 true 时放一次 <c>_acs_die</c>。
@@ -246,12 +251,23 @@ public static class PlayState
 
             chara.mapStr.Set(DieSeenKey, "1");
             chara.mapStr.Set(DieFlagKey, Time.realtimeSinceStartup.ToString("F3"));
+
+            // 上一次死亡残留的定格标记：这次是新的一次死亡，dead 片要重新播一遍。
+            if (chara.mapStr.ContainsKey(DeadHeldKey)) {
+                chara.mapStr.Remove(DeadHeldKey);
+            }
+
             return;
         }
 
         if (chara.mapStr.ContainsKey(DieSeenKey)) {
             chara.mapStr.Remove(DieSeenKey);
             chara.mapStr.Remove(DieFlagKey);
+        }
+
+        // 复活：清定格标记，下一次死亡才能重新播 dead 片。
+        if (chara.mapStr.ContainsKey(DeadHeldKey)) {
+            chara.mapStr.Remove(DeadHeldKey);
         }
     }
 

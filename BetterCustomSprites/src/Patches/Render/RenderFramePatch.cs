@@ -161,10 +161,12 @@ internal class RenderFramePatch
                     actor.spriteIndex = clip.frame - 1;
                 }
 
-                // dead 定格：画了 _acs_die 但没画 _acs_dead 的皮肤，尸体就停在倒地动作的末帧。
-                // 少了这一段，dead 态会重新拿同一份 clip 从第 0 帧再倒一遍。
-                if (!newAction && !clipChanged && clip.frame > 1
-                    && PlayState.IsDeadHold(__instance)) {
+                // dead 片和一次性动作一样先播一遍，播到末帧才定格（玩家死了尸体还留在场上，
+                // 不能让它循环倒地）。只有 die 没有 dead 的皮肤：clip 没变、早已在末帧，
+                // 这里第一帧就判定定格，等于继续停在 die 的末帧。
+                if (!newAction && !clipChanged
+                    && PlayState.HoldDead(
+                        __instance, clip.frame, actor.spriteIndex, actor.spriteTimer, clip.time)) {
                     actor.spriteTimer = -Core.delta;
                     actor.spriteIndex = clip.frame - 1;
                 }
