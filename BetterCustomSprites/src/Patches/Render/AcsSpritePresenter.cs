@@ -211,11 +211,11 @@ internal static class AcsSpritePresenter
 
         int id = actor.GetInstanceID();
 
-        // _acs_die 正在演「倒下」：这时按**站立基准**摆 —— 作品自己用帧演倒地过程，
-        // 再叠一层 90° 躺姿 + 下沉会把动作拧成一团。
+        // _acs_die（演倒下）与 _acs_dead（尸体姿态）都由作品自己画：
+        // 这时按**站立基准**摆 —— 再叠一层 90° 躺姿 + 下沉会把图拧成一团。
         // 注意不能简单 return：原版每帧已经把 subDead 的 offset 加进 position 了
-        // （NPC 甚至不写 localRotation，躺姿是我们自己转的），什么都不做会让动作整体偏一格。
-        if (PlayState.IsDieActive(owner)) {
+        // （NPC 甚至不写 localRotation，躺姿是我们自己转的），什么都不做会让图整体偏一格。
+        if (PlayState.IsDieActive(owner) || PlayState.IsDeadState(owner)) {
             LyingActors.Remove(id);
             tr.localRotation = Quaternion.identity;
 

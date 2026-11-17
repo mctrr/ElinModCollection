@@ -543,8 +543,9 @@ internal static class GreetPrewarm
             case "combat": return WarmCombat ? 4 : NotWarm;
             case "hurt": return WarmHurt ? 4 : NotWarm;
             case "revive": return WarmRevive ? 4 : NotWarm;
-            // die 与 hurt 同属「一次性、平时看不到、真触发时不能卡」的那一组，共用开关。
-            case "die": return WarmHurt ? 4 : NotWarm;
+            // die / dead 与 hurt 同属「一次性或极少见、真出现时不能卡」的那一组，共用开关。
+            case "die":
+            case "dead": return WarmHurt ? 4 : NotWarm;
             case "eat": return WarmEat ? 4 : NotWarm;
             case "cmove": return WarmCmove ? 4 : NotWarm;
             default: return NotWarm;

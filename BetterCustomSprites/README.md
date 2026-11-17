@@ -14,7 +14,7 @@
 
 | 能力 | 说明 |
 |------|------|
-| 状态动画 | combat / combat_begin / magic / melee / hurt / revive / die / move / cmove / greet(greet1-4) / eat / ai.动作名 / wet / drunk / confused / blind |
+| 状态动画 | combat / combat_begin / magic / melee / hurt / revive / die / dead / move / cmove / greet(greet1-4) / eat / ai.动作名 / wet / drunk / confused / blind |
 | 前缀 | `acs_override`、`snow`、`married` 与状态组合（泳装 / 婚服等整套差分） |
 | 战斗武器子键 | `combat.sword` / `.polearm` / `.staff`；只做一套时用 `combat` |
 | 主角 / NPC 换肤 | Skin / Texture 目录贴图；创角面板与居民菜单均可换 |
@@ -61,7 +61,8 @@ Skin/ 或 Texture/
 | melee | 近战攻击 | `_acs_melee` |
 | hurt | 受击 | `_acs_hurt` |
 | revive | 复活（播完回到底图） | `_acs_revive` |
-| die | 死亡倒地（播完回尸体的躺姿；没这片就是旧行为） | `_acs_die` |
+| die | 死亡倒地（播一轮后转入 `dead`；没这片就是旧行为） | `_acs_die` |
+| dead | 尸体姿态（持续到复活；单帧=定格，全透明=不显示；没这片走旧版躺姿） | `_acs_dead` |
 | move | 移动中 | `_acs_move` |
 | cmove | 战斗中移动（不做就用 `move`） | `_acs_cmove` |
 | greet / greet1-4 | NPC 看见玩家打招呼 | `_acs_greet`、`_acs_greet1`… |

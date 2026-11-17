@@ -26,12 +26,15 @@ public static class PlayState
             return "revive";
         }
 
-        // 死亡：_acs_die 一次性倒地动作。播完由 TryFinishOneShot 清标记，尸体回 idle +
-        // ApplyDeadOrSleepPose 的躺姿；没有 _acs_die 的皮肤由 FrameChoice 清标记后直接走 idle，
-        // 观感与以前完全一致。
+        // 死亡：_acs_die 一次性倒地动作。播完由 TryFinishOneShot 清标记 →
+        // 落到 dead（_acs_dead，尸体姿态）；没有 _acs_dead 才回旧的 idle + 躺姿。
         UpdateDie(chara);
         if (IsDieActive(chara)) {
             return "die";
+        }
+
+        if (IsDeadState(chara)) {
+            return "dead";
         }
 
         // 睡觉：ConSleep 生效期间不会走 combat / move，直接高于后面所有动作状态。
@@ -145,11 +148,73 @@ public static class PlayState
     public static bool IsDieActive(Chara chara)
         => chara is not null && chara.mapStr.ContainsKey(DieFlagKey);
 
-    /// <summary>结束倒地区间（播完 / 缺片）。之后回 idle + 躺姿。</summary>
+    /// <summary>结束倒地区间（播完 / 缺片）。之后进 dead 或旧的躺姿。</summary>
     public static void StopDie(Chara chara)
     {
         chara?.mapStr.Remove(DieFlagKey);
     }
+
+    /// <summary>尸体姿态片 <c>_acs_dead</c> 的 suffixes 键。</summary>
+    internal const string DeadKey = "_acs_dead";
+
+    /// <summary>倒地动作片 <c>_acs_die</c> 的 suffixes 键。</summary>
+    internal const string DieKey = "_acs_die";
+
+    /// <summary>尸体怎么画。</summary>
+    private enum DeadVisual
+    {
+        /// <summary>没有 die / dead 片：走旧行为（idle 图 + ApplyDeadOrSleepPose 的躺姿）。</summary>
+        None,
+
+        /// <summary>有 <c>_acs_dead</c>：直接用它当尸体。</summary>
+        DeadClip,
+
+        /// <summary>只有 <c>_acs_die</c>：停在倒地动作的末帧，不重播、也不回躺姿。</summary>
+        HoldDie,
+    }
+
+    /// <summary>
+    /// 死透了没有、以及这张皮打算怎么表现尸体。
+    /// 只在尸体上走到 <c>ResolveSuffixes</c>（活人第一行就返回 None）。
+    ///
+    /// 只认无前缀的 <c>_acs_dead</c> / <c>_acs_die</c>：<see cref="GetState"/> 拿不到 snow 参数，
+    /// 没法在状态判定里精确复现选片的前缀链，所以雪地 / 已婚的差分尸体片不在支持范围内。
+    /// </summary>
+    private static DeadVisual ResolveDeadVisual(Chara? chara)
+    {
+        if (chara is null) {
+            return DeadVisual.None;
+        }
+
+        try {
+            if (!chara.isDead) {
+                return DeadVisual.None;
+            }
+        }
+        catch (Exception) {
+            return DeadVisual.None;
+        }
+
+        var suffixes = SkinIndex.ResolveSuffixes(chara);
+        if (suffixes is null) {
+            return DeadVisual.None;
+        }
+
+        if (suffixes.ContainsKey(DeadKey)) {
+            return DeadVisual.DeadClip;
+        }
+
+        return suffixes.ContainsKey(DieKey) ? DeadVisual.HoldDie : DeadVisual.None;
+    }
+
+    /// <summary>是否该由 ACS 接管尸体（有 dead 或 die 片）。</summary>
+    public static bool IsDeadState(Chara? chara) => ResolveDeadVisual(chara) != DeadVisual.None;
+
+    /// <summary>
+    /// 是否要靠「冻在 die 末帧」表现尸体（画了 die 但没画 dead）。
+    /// 渲染端据此每帧把帧序号钉在末帧，不让它绕回第 0 帧重播倒地。
+    /// </summary>
+    public static bool IsDeadHold(Chara? chara) => ResolveDeadVisual(chara) == DeadVisual.HoldDie;
 
     /// <summary>
     /// 维护「死亡」上升沿：<c>isDead</c> 由 false 变 true 时放一次 <c>_acs_die</c>。

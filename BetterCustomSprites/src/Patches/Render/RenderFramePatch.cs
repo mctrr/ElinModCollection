@@ -160,6 +160,14 @@ internal class RenderFramePatch
                     actor.spriteTimer = -Core.delta;
                     actor.spriteIndex = clip.frame - 1;
                 }
+
+                // dead 定格：画了 _acs_die 但没画 _acs_dead 的皮肤，尸体就停在倒地动作的末帧。
+                // 少了这一段，dead 态会重新拿同一份 clip 从第 0 帧再倒一遍。
+                if (!newAction && !clipChanged && clip.frame > 1
+                    && PlayState.IsDeadHold(__instance)) {
+                    actor.spriteTimer = -Core.delta;
+                    actor.spriteIndex = clip.frame - 1;
+                }
             }
 
             // ④ 静态 _bcs_combat：2.5.0 NPC 路径的实际顺序就是它压过 clip，保持一致。

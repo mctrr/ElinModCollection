@@ -202,6 +202,23 @@ public static class FrameChoice
         // snow/married 是状态修饰；acs_override 是整套换肤，缺片只能回当前前缀 idle
         bool lockToPrefix = prefix != null && prefix != "snow" && prefix != "married";
 
+        // dead 只认无前缀的 _acs_dead / _acs_die（与 PlayState.IsDeadState 同一判据）。
+        // 尸体姿态不该跟着 snow / married / override 差分走 —— 那套是给活人动作准备的，
+        // 跟着走会出现「状态判成 dead、却选不到片 → 每帧回退 idle」的抖动。
+        // 没有 dead 片时回落到 die 片本身：同一份 SpriteData，渲染端把帧序号钉在末帧
+        // （IsDeadHold），于是尸体就这么定格着，不回 idle、也不再重播一遍倒地。
+        if (state == "dead") {
+            if (suffixes.TryGetValue(PlayState.DeadKey, out var deadClip) && deadClip is not null) {
+                return deadClip;
+            }
+
+            if (suffixes.TryGetValue(PlayState.DieKey, out var dieClip) && dieClip is not null) {
+                return dieClip;
+            }
+
+            state = "idle";
+        }
+
         // magic 低于 revive/emote/hurt，高于 melee/combat；缺专属片时回退通用 atk，再按 combat 选片回退
         if (state == "magic") {
             if (prefix != null
