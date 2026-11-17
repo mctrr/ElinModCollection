@@ -129,7 +129,7 @@ internal static class PcSkinCommands
             PccRenderPatch.ClearRuntimeCaches();
             RenderFramePatch.ClearRuntimeCaches(); // NPC 侧：清一次性动作签名字典
             PlayState.ClearHostileScanCache();
-            FrameChoice.InvalidateStaticCombatMap();
+            StaticCombatCatalog.InvalidateStaticCombatMap();
             TiledSprite.Clear();                   // 分片贴图 store：连字节账一起丢，强制重解
 
             TextureSkinCatalog.Invalidate();

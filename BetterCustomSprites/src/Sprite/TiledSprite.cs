@@ -116,13 +116,19 @@ internal static class TiledSprite
             }
 
             TiledSheet? sheet = PngTiler.BuildSheet(pending, png, frames, ppu);
-            if (sheet is not null) {
-                Put(png, frames, ppu, sheet, pending.StampUtc);
-                if (TryGet(png, frames, ppu, out Entry? built)) {
-                    Attach(data, built!);
-                }
+            if (sheet is null) {
+                // 建贴图失败（显存不足 / 尺寸异常）：必须回 false 让调用方走原版 LoadSprites，
+                // 否则「告诉调用方已挂上、实际 data.sprites 仍是 null」→ 角色不显示。
+                return false;
             }
 
+            Put(png, frames, ppu, sheet, pending.StampUtc);
+            if (!TryGet(png, frames, ppu, out Entry? built)) {
+                // 入库后立刻取不到（键被并发 Release 掉了）：同样交给原版兜底。
+                return false;
+            }
+
+            Attach(data, built!);
             return true;
         }
 

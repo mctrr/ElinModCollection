@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using ACS.Patches;
 using BepInEx;
@@ -374,6 +375,54 @@ internal class AcsMod : BaseUnityPlugin
     internal static void Warn(object payload)
     {
         Instance!.Logger.LogWarning(payload);
+    }
+
+    // ---- 渲染路径专用的节流告警 ----
+
+    private const int WarnBurstLimit = 3;
+    private const float WarnIntervalSeconds = 30f;
+
+    private static readonly Dictionary<string, int> WarnCounts = new();
+    private static readonly Dictionary<string, float> WarnNextAt = new();
+
+    /// <summary>
+    /// 渲染热路径的告警节流：<b>前 3 次全报</b>，之后每 30 秒最多一条（带累计次数）。
+    ///
+    /// 为什么不沿用「只报第一次」：那条规则本意是防每帧刷屏，代价是首条之后所有真实错误
+    /// 都被永久静默 —— 玩家换了个皮肤出问题时，日志里干干净净，等于没有日志。保底留
+    /// 前几次 + 低频复查，既能看全上下文，又不会把 Player.log 刷爆。
+    /// </summary>
+    internal static void WarnThrottled(string tag, object payload)
+    {
+        WarnCounts.TryGetValue(tag, out int count);
+        count++;
+        WarnCounts[tag] = count;
+
+        bool report;
+        try {
+            float now = Time.realtimeSinceStartup;
+            report = count <= WarnBurstLimit
+                || !WarnNextAt.TryGetValue(tag, out float next)
+                || now >= next;
+            if (report && count > WarnBurstLimit) {
+                WarnNextAt[tag] = now + WarnIntervalSeconds;
+            }
+        }
+        catch (Exception) {
+            // 计时不可用时退化成「每次都报」，宁可刷屏也不能把错误吞掉
+            report = true;
+        }
+
+        if (!report) {
+            return;
+        }
+
+        try {
+            Warn(count > 1 ? payload + " (x" + count + ")" : payload);
+        }
+        catch (Exception) {
+            // 日志本身绝不能把渲染路径弄崩
+        }
     }
 
     internal static void Error(object payload)

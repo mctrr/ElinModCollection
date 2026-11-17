@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Text;
 
 namespace ACS.Patches;
 
@@ -80,7 +81,26 @@ internal static class AcsClipIni
                 lines.Add(kv.Key + "=" + kv.Value);
             }
 
-            File.WriteAllLines(path, lines);
+            var sb = new StringBuilder();
+            foreach (string line in lines) {
+                sb.Append(line).Append(Environment.NewLine);
+            }
+
+            string text = sb.ToString();
+
+            // 内容没变就不写盘。File.Write* 即使内容逐字节相同也会刷新 mtime，而
+            // SkinHotReload 正在监视 .ini：每写一次就等于自己造一次文件变更事件
+            // （白刷一轮失效 + 日志）。皮肤表重建会反复走到这里，幂等是必须的。
+            try {
+                if (File.Exists(path) && File.ReadAllText(path) == text) {
+                    return;
+                }
+            }
+            catch (Exception) {
+                // 读不出来就照常覆盖写，不让比较失败挡住元数据落地
+            }
+
+            File.WriteAllText(path, text);
         }
         catch (Exception) {
         }

@@ -143,13 +143,22 @@ internal static class AcsSpritePresenter
         return clone;
     }
 
-    /// <summary>原种族 RenderData → 已补偿副本。按资产缓存，避免每次进屏都新建一个 ScriptableObject。</summary>
+    /// <summary>
+    /// 原种族 RenderData → 已补偿副本。按资产缓存，避免每次进屏都新建一个 ScriptableObject。
+    ///
+    /// <b>为什么这份缓存不在切图时清空</b>：副本只由种族 RenderData（资源库里的常驻资产，
+    /// 跨场景不变）推导出来，切图后依然有效。而它是 <c>Instantiate</c> 出来的 Unity 对象 ——
+    /// 只清字典不会释放它，<c>Destroy</c> 又可能在当帧还挂在某个 renderer 上（MissingReference）。
+    /// 所以要清就只能换成泄漏；留着反而又对又省。
+    /// </summary>
     private static readonly Dictionary<RenderData, RenderData> CenterAnchored = new Dictionary<RenderData, RenderData>();
 
-    /// <summary>切图 / 新游戏：渲染器整体重建，补偿副本作废。</summary>
+    /// <summary>
+    /// 切图 / 新游戏：只作废「谁被我们转过」这份 actor 侧记录（actor 实例会被池子复用，
+    /// 不清会误还原别人的 localRotation）。补偿副本按上面的理由保留。
+    /// </summary>
     internal static void ClearCenterAnchoredCache()
     {
-        CenterAnchored.Clear();
         LyingActors.Clear();
     }
 

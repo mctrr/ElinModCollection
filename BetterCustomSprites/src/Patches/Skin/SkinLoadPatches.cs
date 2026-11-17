@@ -18,35 +18,73 @@ namespace ACS.Patches;
 [HarmonyPatch]
 internal class SkinListPatch
 {
+    /// <summary>路径分隔符。<b>别在方法里写 <c>new[] { '/', '\\' }</c></b>：那会在每次调用时分配
+    /// 一个 2 元素数组，而 <see cref="FileNameNoExt"/> 在选片热路径上每帧每角色都要跑。</summary>
+    private static readonly char[] PathSeparators = { '/', '\\' };
+
     [HarmonyPostfix]
     [HarmonyPatch(typeof(SpriteReplacer), nameof(SpriteReplacer.ListSkins))]
     internal static void OnListSkins(Dictionary<string, SpriteReplacer> __result)
     {
+        // 本方法在 ModManager.RefreshMods / 读档协程里被调到：异常抛出去会中断整张皮肤表的
+        // 重建，排在后面的 NPC 一律拿不到皮肤，而且只在日志里留一条堆栈（10-04 的结论）。
+        // 因此两层防护：逐皮肤隔离在内，最外层兜底在外 —— 坏一个皮肤只少一个，不拖垮整批。
+        try {
+            OnListSkinsCore(__result);
+        }
+        catch (Exception ex) {
+            AcsMod.Error("[BCS] ListSkins postfix failed: " + ex);
+        }
+    }
+
+    private static void OnListSkinsCore(Dictionary<string, SpriteReplacer>? result)
+    {
+        if (result is null) {
+            return;
+        }
+
         var staticCombatMerges = new List<StaticCombatMerge>();
 
-        var staticCombatSkinIds = __result.Keys
+        var staticCombatSkinIds = result.Keys
             .Where(id => id.EndsWith(AcsSuffixes.StaticCombat, StringComparison.Ordinal))
             .ToArray();
         foreach (var staticCombatSkinId in staticCombatSkinIds) {
-            if (TryMergeStaticCombatSkinIntoBase(staticCombatSkinId, __result) is { } merged) {
-                staticCombatMerges.Add(merged);
+            try {
+                if (TryMergeStaticCombatSkinIntoBase(staticCombatSkinId, result) is { } merged) {
+                    staticCombatMerges.Add(merged);
+                }
+            }
+            catch (Exception ex) {
+                AcsMod.Warn($"[BCS] static combat merge '{staticCombatSkinId}' failed: {ex.Message}");
             }
         }
 
-        var acsSkinIds = __result.Keys
+        var acsSkinIds = result.Keys
             .Where(id => id.Contains("_acs_"))
             .ToArray();
         foreach (var acsSkinId in acsSkinIds) {
-            MergeAcsSkinIntoBase(acsSkinId, __result, load: false);
+            try {
+                MergeAcsSkinIntoBase(acsSkinId, result, load: false);
+            }
+            catch (Exception ex) {
+                AcsMod.Warn($"[BCS] merge acs skin '{acsSkinId}' failed: {ex.Message}");
+            }
         }
 
-        foreach (var entry in __result) {
-            NormalizeAcsSuffixes(entry.Value, entry.Key, load: false);
-            EnsureBaseFromAcsIdle(entry.Value, entry.Key);
+        // 快照再遍历：归一化会改写 suffixes（甚至补建条目），直接枚举字典没有余量。
+        var entries = result.ToArray();
+        foreach (var entry in entries) {
+            try {
+                NormalizeAcsSuffixes(entry.Value, entry.Key, load: false);
+                EnsureBaseFromAcsIdle(entry.Value, entry.Key);
+            }
+            catch (Exception ex) {
+                AcsMod.Warn($"[BCS] normalize skin '{entry.Key}' failed: {ex.Message}");
+            }
         }
 
         // After native *_bcs_combat: optional Skin/bcs_static_map.ini [combat] fill-ins.
-        foreach (var mapped in FrameChoice.ApplyStaticCombatMap(__result)) {
+        foreach (var mapped in StaticCombatCatalog.ApplyStaticCombatMap(result)) {
             staticCombatMerges.Add(new StaticCombatMerge(mapped.BaseId, mapped.Data));
         }
 
@@ -220,7 +258,13 @@ internal class SkinListPatch
             return;
         }
 
-        if (!dictSkins.TryGetValue(acsSkinId, out var acsSkin)) {
+        if (!dictSkins.TryGetValue(acsSkinId, out var acsSkin) || acsSkin is null) {
+            return;
+        }
+
+        // suffixes 在皮肤刚 new 出来 / 半初始化时可能还是 null（同 NormalizeAcsSuffixes 的判据）。
+        // 这里原先直接解引用，是 ListSkins 整表重建被打断的一个入口。
+        if (acsSkin.suffixes is null) {
             return;
         }
 
@@ -384,7 +428,7 @@ internal class SkinListPatch
             return string.Empty;
         }
 
-        int sep = path.LastIndexOfAny(new[] { '/', '\\' });
+        int sep = path.LastIndexOfAny(PathSeparators);
         string file = sep >= 0 ? path.Substring(sep + 1) : path;
         return file.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
             ? file.Substring(0, file.Length - 4)
@@ -481,7 +525,6 @@ internal class SkinListPatch
             // 否则清掉了就白问。
             int wantFrames = Math.Max(1, data.frame);
             if (TiledSprite.Get(data, data.path + ".png")) {
-                _ = wantFrames;
                 return;
             }
 
@@ -1314,7 +1357,8 @@ internal class ReloadSuffixPatch
                 return;
             }
 
-            // ListSkins ?? *_bcs_combat ??? base ? Remove ?? key?
+            // ListSkins 之后 *[id]_bcs_combat 已被合并进 base，原 key 由 ListSkins 自己 Remove；
+            // 这里查不到 base 就退一步去查未合并的 dictSkins[id_bcs_combat]。
             // 修正 data.id 对齐 dictSkins[id] 的 key（防原版 HasSprite 按错误 id 反复重载）
             SpriteData? combatData = null;
             string? source = null;

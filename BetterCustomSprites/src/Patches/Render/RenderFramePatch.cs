@@ -36,8 +36,6 @@ internal class RenderFramePatch
     // 同一 clip 的新一轮动作（magic/melee 缺片回退共用 combat 图）也要从第 0 帧重播。
     private static readonly Dictionary<int, string?> LastSig = new();
 
-    private static bool _warned;
-
     /// <summary>切图 / 新游戏时清 per-actor 状态，避免对象池复用带上旧签名。</summary>
     internal static void ClearRuntimeCaches()
     {
@@ -56,20 +54,12 @@ internal class RenderFramePatch
         _scopeResolved = false;
     }
 
+    /// <summary>
+    /// 前 3 次全报 + 每 30 秒复查一次（见 <see cref="AcsMod.WarnThrottled"/>）。
+    /// 以前是「只报第一次」：首条之后的真实错误被永久静默，换皮肤出问题时日志里一无所获。
+    /// </summary>
     private static void SafeWarn(string message)
-    {
-        if (_warned) {
-            return;
-        }
-
-        _warned = true;
-        try {
-            AcsMod.Warn(message);
-        }
-        catch (Exception) {
-            // 日志本身绝不能把渲染路径弄崩。
-        }
-    }
+        => AcsMod.WarnThrottled("[BCS] GetSpriteData postfix", message);
 
     [HarmonyPrefix]
     [HarmonyPatch(typeof(CardActor), nameof(CardActor.OnRender))]

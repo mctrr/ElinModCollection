@@ -108,8 +108,8 @@ internal static class SkinIndex
             // 非法路径字符：保持原样继续按后缀剥。
         }
 
-        if (id.EndsWith(".png", System.StringComparison.OrdinalIgnoreCase)
-            || id.EndsWith(".PNG", System.StringComparison.Ordinal)) {
+        // OrdinalIgnoreCase 已经覆盖 .PNG，不必再单独判一次
+        if (id.EndsWith(".png", System.StringComparison.OrdinalIgnoreCase)) {
             id = System.IO.Path.GetFileNameWithoutExtension(id);
         }
 
@@ -205,14 +205,21 @@ internal static class SkinIndex
         SpriteReplacer? skin;
         bool hasAcs;
 
+        // HasRealClip 每次调用都要遍历整个 suffixes 字典，而本方法每帧每角色都跑。
+        // 实际数据里这几份经常是同一个对象（没装皮肤时 bound 就是 race，装备实例命中时
+        // equipped 就是 bound），按引用去重省掉重复扫描；race 还要等真的走到那一步才算 ——
+        // 装了自定义皮肤的角色根本用不到它。
+        bool hasEquipped = AcsSuffixes.HasRealClip(equipped);
+        bool hasBound = ReferenceEquals(bound, equipped) ? hasEquipped : AcsSuffixes.HasRealClip(bound);
+
         if (!id.IsEmpty()) {
             // 装备 id 是唯一真相，绝不信陈旧的 bound：换肤后 bound 可能还是种族 / 上一套皮肤，
             // 拿它兜底会把旧战斗片播出来（详见 FrameChoice 的选片注释）。
-            if (AcsSuffixes.HasRealClip(equipped)) {
+            if (hasEquipped) {
                 skin = equipped;
                 hasAcs = true;
             }
-            else if (AcsSuffixes.HasRealClip(bound) && !ReferenceEquals(bound, race)) {
+            else if (hasBound && !ReferenceEquals(bound, race)) {
                 // 表未命中（冷启动）时，已绑的非种族实例仍可用。
                 skin = bound;
                 hasAcs = true;
@@ -223,11 +230,15 @@ internal static class SkinIndex
                 hasAcs = false;
             }
         }
-        else if (AcsSuffixes.HasRealClip(bound)) {
+        else if (hasBound) {
             skin = bound;
             hasAcs = true;
         }
-        else if (AcsSuffixes.HasRealClip(race)) {
+        else if (ReferenceEquals(race, bound)
+            ? hasBound
+            : ReferenceEquals(race, equipped)
+                ? hasEquipped
+                : AcsSuffixes.HasRealClip(race)) {
             skin = race;
             hasAcs = true;
         }

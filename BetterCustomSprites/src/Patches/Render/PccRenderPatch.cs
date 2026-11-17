@@ -17,9 +17,20 @@ namespace ACS.Patches;
 internal class PccRenderPatch
 {
     // 临时把 temp 设为 -1，跳过原版 OnRender 的主/副手绘制（含战斗武器 tile）
-    private static int _savedTempLeft;
-    private static int _savedTempRight;
-    private static bool _tempsSaved;
+    //
+    // 保护现场按 actor 记账 + 深度计数。以前是三个静态字段（左/右/已保存标志）加一个静态
+    // _org，只能撑一层：一次 PCC 渲染里若嵌套渲染了同一个或另一个 PCC（骑乘、别的 mod 在
+    // OnRender 里画人），第二层会覆盖第一层保存的原值，恢复后 temp 残留 -1 ——
+    // 该角色从此不再画武器，而且最终只在别处表现为「手里东西没了」，极难定位。
+    private struct SavedState
+    {
+        internal int TempLeft;
+        internal int TempRight;
+        internal int Depth;
+        internal Vector3 Org;
+    }
+
+    private static readonly Dictionary<int, SavedState> SavedByActor = new();
 
     // 23.359.0 把 spriteTimer / spriteIndex 改成 public，直接访问在这版上没问题；
     // 但旧本体（&lt; 23.359.0）里这两个字段仍是 private，直访会 FieldAccessException。
@@ -39,13 +50,12 @@ internal class PccRenderPatch
     // 按 actor 实例分别记左右朝向；禁止全局共享（NPC 会污染 PC 的 W/S）
     private static readonly Dictionary<int, bool> FlipByActor = new Dictionary<int, bool>();
 
-    private static Vector3 _org;
-
-    /// <summary>控制台重载：清帧推进与朝向粘滞，避免旧 clip 索引残留。</summary>
+    /// <summary>控制台重载：清帧推进、朝向粘滞与 temp 保护现场，避免旧 clip 索引 / 残留 -1。</summary>
     internal static void ClearRuntimeCaches()
     {
         FrameByActor.Clear();
         FlipByActor.Clear();
+        SavedByActor.Clear();
     }
 
     // ── temp 篡改的兼容性设计 ──────────────────────────────────────────────
@@ -64,26 +74,54 @@ internal class PccRenderPatch
     [HarmonyPatch(typeof(CharaActorPCC), nameof(CharaActorPCC.OnRender))]
     internal static void OnPccRenderPrefix(CharaActorPCC __instance)
     {
-        _tempsSaved = false;
         if (!ShouldUseAcsOverlay(__instance) || __instance.pcc?.data is null) {
             return;
         }
+
+        int key = __instance.GetInstanceID();
+        SavedByActor.TryGetValue(key, out var state);
+
+        // 只在最外层保存原值：嵌套调用时原值已被外层存好，再存就是把 -1 当成原值记下来。
+        if (state.Depth == 0) {
+            state.TempLeft = __instance.pcc.data.tempLeft;
+            state.TempRight = __instance.pcc.data.tempRight;
+        }
+
+        state.Depth++;
+        SavedByActor[key] = state;
+
         // temp=-1：原版 switch 直接 break，不画武器 tile / 装备手持。
         // 工具类手持由 Postfix DrawHeldInFront 在非战斗时补画。
-        _savedTempLeft = __instance.pcc.data.tempLeft;
-        _savedTempRight = __instance.pcc.data.tempRight;
         __instance.pcc.data.tempLeft = -1;
         __instance.pcc.data.tempRight = -1;
-        _tempsSaved = true;
     }
 
-    /// <summary>幂等恢复 temp 原值；正常 postfix 路径与异常 finalizer 兜底共用。</summary>
-    private static void RestoreTemps(CharaActorPCC __instance)
+    /// <summary>
+    /// 幂等恢复 temp 原值；正常 postfix 路径与异常 finalizer 兜底共用。
+    /// 深度计数保证嵌套渲染时只有最外层真正恢复（内层恢复会让外层提前退出篡改窗口）。
+    /// </summary>
+    private static void RestoreTemps(CharaActorPCC? __instance)
     {
-        if (_tempsSaved && __instance?.pcc?.data != null) {
-            __instance.pcc.data.tempLeft = _savedTempLeft;
-            __instance.pcc.data.tempRight = _savedTempRight;
-            _tempsSaved = false;
+        if (__instance is null) {
+            return;
+        }
+
+        int key = __instance.GetInstanceID();
+        if (!SavedByActor.TryGetValue(key, out var state) || state.Depth <= 0) {
+            return;
+        }
+
+        state.Depth--;
+        if (state.Depth > 0) {
+            SavedByActor[key] = state;
+            return;
+        }
+
+        SavedByActor.Remove(key);
+
+        if (__instance.pcc?.data is not null) {
+            __instance.pcc.data.tempLeft = state.TempLeft;
+            __instance.pcc.data.tempRight = state.TempRight;
         }
     }
 
@@ -110,9 +148,13 @@ internal class PccRenderPatch
 
         // 记录手持绘制原点（与原版 OnRender 一致），供 ACS 后重绘手持物
         // 变身/形态切换瞬间 renderer.data 可能为 null（原版正在重建），空防护。
-        _org.x = p.x;
-        _org.y = p.y;
-        _org.z = p.z + (owner.renderer?.data?.offset.z ?? 0f);
+        // 按 actor 存，不放进共享静态字段：同一帧可能有多个 PCC 在渲染。
+        int key = __instance.GetInstanceID();
+        SavedByActor.TryGetValue(key, out var state);
+        state.Org.x = p.x;
+        state.Org.y = p.y;
+        state.Org.z = p.z + (owner.renderer?.data?.offset.z ?? 0f);
+        SavedByActor[key] = state;
 
         // 静态单帧 skin 不推进动画计时
         if (data.frame > 1) {
@@ -131,7 +173,7 @@ internal class PccRenderPatch
             AcsSpritePresenter.ProbePose("PC", owner, __instance, p.y);
         }
         // ACS 身体是 SpriteRenderer，可能盖住 mesh 手持物；在 ACS 之后再画一次手持
-        DrawHeldInFront(__instance, p, owner);
+        DrawHeldInFront(__instance, p, owner, state.Org);
     }
 
     [HarmonyPostfix]
@@ -339,7 +381,10 @@ internal class PccRenderPatch
             __instance.mpb.SetFloat("_PixelHeight", sprite.rect.height);
             __instance.sr.SetPropertyBlock(__instance.mpb);
         }
-        catch (NullReferenceException) {
+        catch (Exception ex) {
+            // 以前只吞 NullReferenceException：任何别的异常都会从 postfix 冒进 Unity 的
+            // 绘制循环，而且不留日志。PC 与 NPC 两条路径的兜底级别必须一致。
+            AcsMod.WarnThrottled("[BCS] pcc apply sprite", "[BCS] PCC ApplyAcsSprite failed: " + ex);
         }
     }
 
@@ -506,7 +551,7 @@ internal class PccRenderPatch
         return true;
     }
 
-    private static void DrawHeldInFront(CharaActorPCC actor, RenderParam p, Chara owner)
+    private static void DrawHeldInFront(CharaActorPCC actor, RenderParam p, Chara owner, Vector3 org)
     {
         try {
             if (actor.pcc?.data is null || actor.pcc.data.isUnique) {
@@ -556,9 +601,9 @@ internal class PccRenderPatch
             SourcePref pref = thing.Pref;
             thing.dir = flag2 ? 0 : 1;
             thing.SetRenderParam(p);
-            p.x = _org.x + mainHandPos[num].x + mainHand[num].x + (flag2 ? 0.01f : -0.01f) * pref.equipX;
-            p.y = _org.y + mainHandPos[num].y + mainHand[num].y + 0.01f * pref.equipY;
-            p.z = _org.z - thing.renderer.data.offset.z + mainHandPos[num].z + mainHand[num].z - 0.02f;
+            p.x = org.x + mainHandPos[num].x + mainHand[num].x + (flag2 ? 0.01f : -0.01f) * pref.equipX;
+            p.y = org.y + mainHandPos[num].y + mainHand[num].y + 0.01f * pref.equipY;
+            p.z = org.z - thing.renderer.data.offset.z + mainHandPos[num].z + mainHand[num].z - 0.02f;
             if (thing.renderer.hasActor) {
                 thing.renderer.RefreshSprite();
                 if (!flag2) {
@@ -570,11 +615,13 @@ internal class PccRenderPatch
             p.v.z = p.z;
             thing.renderer.Draw(p, ref p.v, drawShadow: false);
 
-            p.x = _org.x;
-            p.y = _org.y;
-            p.z = _org.z - owner.renderer.data.offset.z;
+            p.x = org.x;
+            p.y = org.y;
+            p.z = org.z - owner.renderer.data.offset.z;
         }
-        catch (Exception) {
+        catch (Exception ex) {
+            // 以前是 catch (Exception) 空吞：手持重绘失败不留任何线索。
+            AcsMod.WarnThrottled("[BCS] pcc held draw", "[BCS] PCC held draw failed: " + ex);
         }
     }
 }

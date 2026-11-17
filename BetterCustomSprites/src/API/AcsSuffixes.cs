@@ -27,7 +27,7 @@ public static class AcsSuffixes
             }
 
             // ReservedSuffix 只是占位（Value 常为 null），这里已被 Value 检查跳过
-            if (kv.Key.StartsWith("_acs_")) {
+            if (kv.Key.StartsWith("_acs_", System.StringComparison.Ordinal)) {
                 return true;
             }
         }
@@ -135,7 +135,7 @@ public static class AcsSuffixes
 
         int n = 0;
         foreach (var key in suffixes.Keys) {
-            if (key != null && key.StartsWith("_acs_")) {
+            if (key != null && key.StartsWith("_acs_", System.StringComparison.Ordinal)) {
                 n++;
             }
         }

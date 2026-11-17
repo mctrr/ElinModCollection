@@ -397,7 +397,9 @@ public static class PlayState
         }
 
         chara.combatCount = CombatHoldTurns;
-        chara.mapStr.Set(RangedFlagKey, "1");
+        // 与 melee / magic 一致存触发时刻（版本戳）：渲染端据此识别「新的一次射击」，
+        // 即使 clip 与上次同一个 SpriteData 也从第 0 帧重播。只存 "1" 时第二次射击不重播。
+        chara.mapStr.Set(RangedFlagKey, Time.realtimeSinceStartup.ToString("F3"));
         ClearMelee(chara);
         ClearMagicCombat(chara);
         if (chara.IsPC) {
@@ -607,7 +609,18 @@ public static class PlayState
             return "mel:" + v;
         }
 
-        if (chara.mapStr.TryGetValue(GreetVariantKey, out v) && !v.IsEmpty()) {
+        // range 与 magic / melee 同序（见 GetState）：新的一次远程攻击也从第 0 帧重播。
+        // 它不进 IsOneShotActive —— range 是「窗口内持续」的状态，不该播完一轮就被清掉。
+        if (chara.mapStr.TryGetValue(RangedFlagKey, out v) && !v.IsEmpty()) {
+            return "rng:" + v;
+        }
+
+        // greet 只在 NPC 上可能被 GetState 选中（PC 永远不会走 greet 分支）。
+        // 不判这一条的话，PC 身上一个陈旧 / 别人写进去的 greet 标记会让每段动作
+        // 都多判一次「新一轮动作」，白重置一次帧序号。
+        if (!chara.IsPC
+            && chara.mapStr.TryGetValue(GreetVariantKey, out v)
+            && !v.IsEmpty()) {
             return "greet:" + v;
         }
 
