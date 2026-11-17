@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using ACS.Frame;
 using UnityEngine;
 
 namespace ACS.Patches;
@@ -209,6 +210,23 @@ internal static class AcsSpritePresenter
         }
 
         int id = actor.GetInstanceID();
+
+        // _acs_die 正在演「倒下」：这时按**站立基准**摆 —— 作品自己用帧演倒地过程，
+        // 再叠一层 90° 躺姿 + 下沉会把动作拧成一团。
+        // 注意不能简单 return：原版每帧已经把 subDead 的 offset 加进 position 了
+        // （NPC 甚至不写 localRotation，躺姿是我们自己转的），什么都不做会让动作整体偏一格。
+        if (PlayState.IsDieActive(owner)) {
+            LyingActors.Remove(id);
+            tr.localRotation = Quaternion.identity;
+
+            var dieCur = SubPassData.Current;
+            if (dieCur is not null && dieCur.enable) {
+                tr.position -= dieCur.offset;
+            }
+
+            return;
+        }
+
         if (!owner.IsDeadOrSleeping) {
             // 只还原被我们转过的 actor；原版对非 PCC 从不写 localRotation。
             if (LyingActors.Remove(id)) {

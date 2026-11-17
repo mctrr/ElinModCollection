@@ -45,7 +45,7 @@ public static class AcsSuffixes
     private static readonly string[] ClipStates = {
         "idle", "sleep", "greet", "greet1", "greet2", "greet3", "greet4",
         "move", "cmove", "combat", "combat_begin", "atk", "magic", "melee", "range",
-        "hurt", "revive", "eat", "wet", "drunk", "confused", "blind", "emote",
+        "hurt", "revive", "die", "eat", "wet", "drunk", "confused", "blind", "emote",
     };
 
     /// <summary>状态后面的主手武器细分（<c>combat.sword</c>）。</summary>

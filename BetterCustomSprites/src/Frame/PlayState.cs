@@ -2,6 +2,7 @@ using ACS.API;
 using ACS.Skin;
 namespace ACS.Frame;
 
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -12,10 +13,10 @@ public static class PlayState
 
     /// <summary>
     /// 基础状态总入口。判定分支顺序即优先级（由高到低）：
-    /// revive > sleep > emote(仅非移动时) > hurt > combat_begin(进入战斗起手，一次性)
+    /// revive > die > sleep > emote(仅非移动时) > hurt > combat_begin(进入战斗起手，一次性)
     /// > magic > melee > range
     /// > cmove(combat 状态下移动) > combat > eat > move > greet(NPC)
-    /// > wet > drunk > confused > blind > idle。
+    /// > wet > drunk > confused > blind > ai.&lt;动作&gt; > idle。
     /// 此注释须与下方 if 分支逐条一致；调整优先级时先改分支再同步此处。
     /// </summary>
     public static string GetState(Chara chara)
@@ -23,6 +24,14 @@ public static class PlayState
         // 复活是一次性动作，优先于战斗/移动，播完一轮自动清除
         if (IsReviveActive(chara)) {
             return "revive";
+        }
+
+        // 死亡：_acs_die 一次性倒地动作。播完由 TryFinishOneShot 清标记，尸体回 idle +
+        // ApplyDeadOrSleepPose 的躺姿；没有 _acs_die 的皮肤由 FrameChoice 清标记后直接走 idle，
+        // 观感与以前完全一致。
+        UpdateDie(chara);
+        if (IsDieActive(chara)) {
+            return "die";
         }
 
         // 睡觉：ConSleep 生效期间不会走 combat / move，直接高于后面所有动作状态。
@@ -106,6 +115,14 @@ public static class PlayState
             return "blind";
         }
 
+        // 长动作（做饭 / 读书 / 祈祷 / 钓鱼 …）：_acs_ai.<动作>。
+        // 刻意排在状态效果之后、idle 之前 —— 不改变任何既有优先级，只是把原先落到 idle 的
+        // 这一类「站着做的动作」接出来。缺片时由 FrameChoice 统一回退 idle。
+        string? activity = GetActivityState(chara);
+        if (activity is not null) {
+            return activity;
+        }
+
         return "idle";
     }
 
@@ -116,6 +133,62 @@ public static class PlayState
     /// </summary>
     public static bool IsSleeping(Chara chara)
         => chara is not null && chara.conSleep is not null;
+
+    // ==================== 1.5 die（一次性倒地） ====================
+
+    /// <summary>_acs_die 的播放标记（mapStr，值=触发时刻版本戳）。</summary>
+    private const string DieFlagKey = "acs_die";
+
+    /// <summary>这次死亡已经放过 die 片。只在 <c>isDead</c> 转回 false（复活）时清除。</summary>
+    private const string DieSeenKey = "acs_die_seen";
+
+    public static bool IsDieActive(Chara chara)
+        => chara is not null && chara.mapStr.ContainsKey(DieFlagKey);
+
+    /// <summary>结束倒地区间（播完 / 缺片）。之后回 idle + 躺姿。</summary>
+    public static void StopDie(Chara chara)
+    {
+        chara?.mapStr.Remove(DieFlagKey);
+    }
+
+    /// <summary>
+    /// 维护「死亡」上升沿：<c>isDead</c> 由 false 变 true 时放一次 <c>_acs_die</c>。
+    ///
+    /// 为什么用 seen 标记而不是每帧重设：mapStr 进存档，读档后 <c>isDead</c> 仍然为 true，
+    /// 没有 seen 的话每次读档/切图都会把尸体再放倒一遍。seen 落在同一次死亡里，复活才清。
+    /// 标记刻意<b>不进</b> <see cref="ClearHostileScanCache"/>：那是「切图时清战斗残留」，
+    /// 而死亡状态本来就该跨场景保留。
+    /// </summary>
+    private static void UpdateDie(Chara chara)
+    {
+        if (chara is null) {
+            return;
+        }
+
+        bool dead;
+        try {
+            dead = chara.isDead;
+        }
+        catch (Exception) {
+            // 半初始化的 Chara（IsPC / hp 未就绪）读 isDead 可能抛，当作没死
+            return;
+        }
+
+        if (dead) {
+            if (chara.mapStr.ContainsKey(DieSeenKey)) {
+                return;
+            }
+
+            chara.mapStr.Set(DieSeenKey, "1");
+            chara.mapStr.Set(DieFlagKey, Time.realtimeSinceStartup.ToString("F3"));
+            return;
+        }
+
+        if (chara.mapStr.ContainsKey(DieSeenKey)) {
+            chara.mapStr.Remove(DieSeenKey);
+            chara.mapStr.Remove(DieFlagKey);
+        }
+    }
 
     // ==================== 2. combat：主动攻击窗口与敌对扫描 ====================
 
@@ -567,7 +640,7 @@ public static class PlayState
     // ==================== 9. one-shot 动作播放生命周期（渲染端共用） ====================
 
     public static bool IsOneShotActive(Chara chara)
-        => IsReviveActive(chara) || IsEmoteActive(chara)
+        => IsReviveActive(chara) || IsDieActive(chara) || IsEmoteActive(chara)
            || IsHurtActive(chara) || IsCombatBeginActive(chara)
            || IsMagicCombatActive(chara) || IsMeleeActive(chara)
            || IsGreetActive(chara);
@@ -586,6 +659,10 @@ public static class PlayState
         string? v;
         if (chara.mapStr.TryGetValue(ReviveFlagKey, out v) && !v.IsEmpty()) {
             return "rev:" + v;
+        }
+
+        if (chara.mapStr.TryGetValue(DieFlagKey, out v) && !v.IsEmpty()) {
+            return "die:" + v;
         }
 
         // 顺序与 GetState 一致：emote(按钮) 高于 hurt/combat_begin/magic/melee
@@ -635,6 +712,12 @@ public static class PlayState
 
         if (IsReviveActive(chara)) {
             StopRevive(chara);
+            return true;
+        }
+
+        // die：倒地动作播完一轮即清标记，尸体回 idle + 躺姿。
+        if (IsDieActive(chara)) {
+            StopDie(chara);
             return true;
         }
 
@@ -1554,4 +1637,71 @@ public static class PlayState
         return null;
     }
 
+    // ==================== 17. 活动：AI 意图 → _acs_ai.<动作> ====================
+
+    /// <summary>
+    /// 有独立动画的长动作：AI 类名去掉 <c>AI_</c>、小写之后就是后缀段
+    /// （<c>AI_Cook</c> → <c>_acs_ai.cook</c>）。
+    ///
+    /// <b>为什么不收全部 53 个 AI</b>：多数是移动 / 战斗 / 目标选择这类短指令
+    /// （<c>AI_Goto</c>、<c>AI_TargetCard</c>、<c>AI_TargetThing</c>…），它们要么已被
+    /// move / combat 覆盖，要么看着跟 idle 没区别。这里只挑「站着做、看得出来」的动作。
+    /// 要加新动作：素材名对应上就往这个表里加一个词，只改这一处。
+    /// </summary>
+    private static readonly HashSet<string> ActivityNames = new(StringComparer.Ordinal) {
+        "cook", "read", "pray", "fish", "farm", "clean", "drink", "craft",
+        "deconstruct", "meditate", "dance", "playmusic", "paint", "practice",
+        "massage", "shear", "tendanimal", "water", "pryopen", "openlock",
+        "mofu", "shopping",
+    };
+
+    /// <summary>
+    /// AI 类型 → 状态名（<c>ai.cook</c>）；null = 不算活动。
+    /// Type 是常驻对象，缓存之后这条路径<b>每帧零分配</b>（不能每帧 ToString/ToLower）。
+    /// </summary>
+    private static readonly Dictionary<Type, string?> ActivityByAiType = new();
+
+    /// <summary>
+    /// 当前 AI 对应的状态名（<c>ai.xxx</c>），不是活动返回 null。
+    /// 每帧每角色都会调用，所以：类型缓存 + 预拼好的状态串，不做字符串拼接。
+    /// </summary>
+    public static string? GetActivityState(Chara chara)
+    {
+        if (chara is null) {
+            return null;
+        }
+
+        try {
+            var ai = chara.ai;
+            if (ai is null) {
+                return null;
+            }
+
+            Type type = ai.GetType();
+            if (ActivityByAiType.TryGetValue(type, out string? cached)) {
+                return cached;
+            }
+
+            string? state = ResolveActivityState(type);
+            ActivityByAiType[type] = state;
+            return state;
+        }
+        catch (Exception) {
+            // 半初始化 / AI 切换窗口：当作没有活动，本帧落 idle
+            return null;
+        }
+    }
+
+    private static string? ResolveActivityState(Type type)
+    {
+        const string AiPrefix = "AI_";
+        string name = type.Name;
+        if (name.Length <= AiPrefix.Length
+            || !name.StartsWith(AiPrefix, StringComparison.Ordinal)) {
+            return null;
+        }
+
+        string shortName = name.Substring(AiPrefix.Length).ToLowerInvariant();
+        return ActivityNames.Contains(shortName) ? "ai." + shortName : null;
+    }
 }

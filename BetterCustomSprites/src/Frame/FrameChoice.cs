@@ -352,6 +352,13 @@ public static class FrameChoice
             return GetAcsClip(chara, snow, suffixes);
         }
 
+        // die 缺片：清标记直接走 idle —— 尸体的躺姿由 ApplyDeadOrSleepPose 负责，
+        // 不能落到「非 idle 缺片回 idle」那条通用兜底上（否则每帧都会重试一次 die）。
+        if (state == "die") {
+            PlayState.StopDie(chara);
+            return GetAcsClip(chara, snow, suffixes);
+        }
+
         // emote / emote.* missing: stop one-shot and resolve again
         if (PlayState.IsEmoteState(state)) {
             PlayState.StopEmote(chara);
