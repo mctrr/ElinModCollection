@@ -461,7 +461,12 @@ internal sealed class GltfLoader
             return null;
         }
 
-        bool cutout = string.Equals(src.AlphaMode, "MASK", StringComparison.Ordinal);
+        // 一律走 cutout，不看 glTF 声明的 alphaMode。
+        // 这个模型里 Weapon / Hair / Face / Eyebrow / Body / Halo 都写的是 OPAQUE，
+        // 但它们其实是**同一张全身尺寸的平面**，各自靠贴图 alpha 只露出自己那块 ——
+        // 按 OPAQUE 画就是「头发盖住脸、脸盖住眼嘴」。导出器把 alphaMode 写错是常态，
+        // 而对真正不透明的贴图（alpha 全 1）开 alpha test 没有任何副作用。
+        const bool cutout = true;
 
         Shader? shader = Shader.Find("Standard");
         if (shader is null) {
@@ -545,25 +550,92 @@ internal sealed class GltfLoader
     /// </summary>
     internal static float Brightness = 0.5f;
 
+    /// <summary>
+    /// true = 受光模式（albedo + 方向光，有明暗），false = 平光（emission，无明暗）。
+    ///
+    /// <para>
+    /// 平光是「保证颜色准确」的兜底：贴图原样输出、不受场景光照影响，但完全没有体积感，
+    /// 看着像一张纸片 —— 这就是它和网页预览器（带明暗）差最多的那一点。
+    /// </para>
+    ///
+    /// <para>
+    /// 受光模式用一台我们自己的方向光 + Standard 的漫反射，能出真正的明暗。
+    /// 环境光（Standard 的间接光）是全局 <c>RenderSettings</c>，本作为了照 2D 精灵配得偏亮，
+    /// 所以 albedo 要乘 <see cref="Brightness"/> 压回来 —— 不是因为贴图有问题。
+    /// 两种模式都要<b>重载模型</b>才生效（材质只在加载时建一次）。
+    /// </para>
+    /// </summary>
+    internal static bool LitMode;
+
+    /// <summary>受光模式的方向光强度。</summary>
+    internal static float LightIntensity = 1f;
+
+    private static GameObject? _lightGo;
+
+    /// <summary>
+    /// 受光模式那台方向光。挂在自己的 GameObject 上，随模型一起销毁。
+    /// 朝向照本作精灵的高光方向配（左上偏前）；光应该固定在世界里，不跟着角色转。
+    /// </summary>
+    private static void EnsureLight()
+    {
+        if (!LitMode) {
+            DestroyLight();
+            return;
+        }
+
+        if (_lightGo is null) {
+            _lightGo = new GameObject("bcs_model3d_light");
+            _lightGo.hideFlags = HideFlags.DontSave;
+            var light = _lightGo.AddComponent<Light>();
+            light.type = LightType.Directional;
+            light.shadows = LightShadows.None;
+            light.color = Color.white;
+        }
+
+        _lightGo.transform.rotation = Quaternion.Euler(50f, -35f, 0f);
+        var l = _lightGo.GetComponent<Light>();
+        if (l is not null) {
+            l.intensity = LightIntensity;
+        }
+    }
+
+    internal static void DestroyLight()
+    {
+        if (_lightGo is null) {
+            return;
+        }
+
+        UnityEngine.Object.Destroy(_lightGo);
+        _lightGo = null;
+    }
+
     private static void ConfigureStandard(Material mat, Texture2D? tex, Color color, bool cutout, float cutoff)
     {
-        // albedo 归零（rgb），alpha 保持 1 —— cutout 靠它，不能设 0。
-        mat.SetColor("_Color", new Color(0f, 0f, 0f, 1f));
+        EnsureLight();
+
         mat.SetFloat("_Metallic", 0f);
         mat.SetFloat("_Glossiness", 0f);
 
         if (tex is not null) {
-            if (mat.HasProperty("_EmissionMap")) {
-                mat.SetTexture("_EmissionMap", tex);
-            }
-
-            // emission 只认 RGB；乘上全局亮度，避免近白贴图被 bloom 烧成一片白。
             float b = Brightness;
-            mat.SetColor("_EmissionColor", new Color(color.r * b, color.g * b, color.b * b));
-            mat.EnableKeyword("_EMISSION");
+            if (LitMode) {
+                // 受光：贴图走 albedo，靠方向光出明暗。rgb 乘亮度压住本作偏亮的环境光；
+                // alpha 必须保持 1（cutout 取 _MainTex.a * _Color.a，动 alpha 会整片被裁掉）。
+                mat.SetColor("_Color", new Color(b, b, b, 1f));
+            }
+            else {
+                // 平光：albedo 归零，贴图走 emission（加性、不吃光照），颜色精确等于贴图。
+                mat.SetColor("_Color", new Color(0f, 0f, 0f, 1f));
+                if (mat.HasProperty("_EmissionMap")) {
+                    mat.SetTexture("_EmissionMap", tex);
+                }
+
+                mat.SetColor("_EmissionColor", new Color(color.r * b, color.g * b, color.b * b));
+                mat.EnableKeyword("_EMISSION");
+            }
         }
         else {
-            // 没有贴图只能靠 albedo 出颜色，那就别涂黑了。
+            // 没有贴图只能靠 albedo 出颜色，那就别涂黑。
             mat.SetColor("_Color", color);
         }
 

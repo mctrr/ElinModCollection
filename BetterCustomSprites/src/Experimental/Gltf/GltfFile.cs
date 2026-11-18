@@ -320,7 +320,9 @@ internal sealed class GltfFile
         }
 
         // 用 ImageConversion 而不是 Texture2D.LoadImage：后者在 Unity 2020+ 已移走。
-        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, mipChain: false);
+        // mipChain 必须开：3D 模型缩小到屏幕上几十像素高时，没有 mip 就是一片闪烁的噪点，
+        // 这也是「和网页预览器差很多」最直接的一条（那边是完整 mip + 各向异性过滤）。
+        var tex = new Texture2D(2, 2, TextureFormat.RGBA32, mipChain: true);
         if (!tex.LoadImage(data, markNonReadable: false)) {
             Warnings.Add("image " + imageIndex + " failed to decode");
             UnityEngine.Object.Destroy(tex);
@@ -328,9 +330,17 @@ internal sealed class GltfFile
         }
 
         tex.name = images[imageIndex].Name ?? ("gltf_tex_" + textureIndex);
-        // 像素画风的角色贴图用 Point + 不生成 mip：远处会轻微闪烁，但与本体风格一致。
         tex.filterMode = FilterMode.Bilinear;
         tex.wrapMode = TextureWrapMode.Clamp;
+        tex.anisoLevel = 4;
+
+        // LoadImage 会按 mipChain 生成 mip，但显式补一次更保险（不同 Unity 版本行为有差异）。
+        try {
+            tex.Apply(updateMipmaps: true, makeNoLongerReadable: false);
+        }
+        catch (Exception) {
+            // 纹理不可读时 Apply 会抛；已经上传过了，不影响渲染
+        }
 
         cache[textureIndex] = tex;
         return tex;

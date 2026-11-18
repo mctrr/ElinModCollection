@@ -43,6 +43,8 @@ internal static class Model3D
     private const string KeyFacing = "朝向模式";
     private const string KeyBrightness = "模型亮度";
     private const string KeyWalkSlow = "移动减速";
+    private const string KeyLit = "材质模式";
+    private const string KeyLight = "光照强度";
 
     private static readonly ManualLogSource Log = BepInEx.Logging.Logger.CreateLogSource("BCS/model3d");
 
@@ -57,6 +59,8 @@ internal static class Model3D
     private static ConfigEntry<string>? _facing;
     private static ConfigEntry<float>? _brightness;
     private static ConfigEntry<float>? _walkSlow;
+    private static ConfigEntry<string>? _lit;
+    private static ConfigEntry<float>? _light;
 
     /// <summary>呈现方式。</summary>
     internal enum Facing
@@ -208,6 +212,25 @@ internal static class Model3D
                 + "所以是真的变慢，不是只把动画放慢。3D 角色的步子比 2D 贴图更容易显快，默认 1.8。",
                 new AcceptableValueRange<float>(1f, 4f)));
 
+        _lit = cfg.Bind(
+            SectionName,
+            KeyLit,
+            "平光（扁平，颜色准确）",
+            new ConfigDescription(
+                "模型材质模式，改完会自动重载模型：\n"
+                + "• 平光 = 贴图原色直出，不受场景光照影响。颜色最准，但完全没有明暗，像纸片。\n"
+                + "• 受光 = 用一台自带方向光照明，有真正的立体感（更接近网页预览器的观感），"
+                + "代价是本作环境光偏亮，颜色会整体偏灰/偏暗一点，可以用亮度与光照强度调。",
+                new AcceptableValueList<string>("平光（扁平，颜色准确）", "受光（有明暗）")));
+
+        _light = cfg.Bind(
+            SectionName,
+            KeyLight,
+            1f,
+            new ConfigDescription(
+                "受光模式下的方向光强度。0 = 只剩环境光（很平），1 左右开始有明显的明暗交界。",
+                new AcceptableValueRange<float>(0f, 3f)));
+
         _enable.SettingChanged += (_, _) => Apply();
         _path.SettingChanged += (_, _) => Apply();
         _scale.SettingChanged += (_, _) => Apply();
@@ -219,12 +242,15 @@ internal static class Model3D
         _brightness.SettingChanged += (_, _) => Apply();
         _facing.SettingChanged += (_, _) => Apply();
         _walkSlow.SettingChanged += (_, _) => Apply();
+        _lit.SettingChanged += (_, _) => Apply();
+        _light.SettingChanged += (_, _) => Apply();
     }
 
     internal static void Apply()
     {
         // 先同步所有镜像字段：即使不重新加载模型，调参（缩放/偏移/角度）也要立刻生效。
         bool wasEnabled = Enabled;
+        bool wasLit = GltfLoader.LitMode;
         string previousPath = _path?.Value ?? "";
 
         ScaleMul = _scale?.Value ?? 1f;
@@ -236,6 +262,8 @@ internal static class Model3D
         Brightness = _brightness?.Value ?? 0.5f;
         WalkSlow = _walkSlow?.Value ?? 1.8f;
         GltfLoader.Brightness = Brightness;
+        GltfLoader.LitMode = string.Equals(_lit?.Value, "受光（有明暗）", StringComparison.Ordinal);
+        GltfLoader.LightIntensity = _light?.Value ?? 1f;
         FacingMode = string.Equals(_facing?.Value, "随移动方向转身", StringComparison.Ordinal)
             ? Facing.Directional
             : Facing.Billboard;
@@ -256,6 +284,12 @@ internal static class Model3D
         // 已加载但路径变了 → 重载。
         if (_loader is not null && !string.Equals(previousPath, _loadedPath, StringComparison.OrdinalIgnoreCase)) {
             Report("model path changed, reloading");
+            Unload();
+        }
+
+        // 材质模式只能在建材质时定，切换必须重载模型（几秒）。
+        if (_loader is not null && wasLit != GltfLoader.LitMode) {
+            Report("material mode changed, reloading");
             Unload();
         }
 
@@ -341,6 +375,27 @@ internal static class Model3D
         if (_walkSlow is not null) {
             _walkSlow.Value = Mathf.Clamp(value, 1f, 4f);
             SaveIfNeeded(_walkSlow);
+        }
+
+        Apply();
+    }
+
+    /// <summary>true = 受光（有明暗），false = 平光。会重载模型。</summary>
+    internal static void SetLit(bool on)
+    {
+        if (_lit is not null) {
+            _lit.Value = on ? "受光（有明暗）" : "平光（扁平，颜色准确）";
+            SaveIfNeeded(_lit);
+        }
+
+        Apply();
+    }
+
+    internal static void SetLightIntensity(float value)
+    {
+        if (_light is not null) {
+            _light.Value = Mathf.Clamp(value, 0f, 3f);
+            SaveIfNeeded(_light);
         }
 
         Apply();
@@ -444,6 +499,14 @@ internal static class Model3D
     {
         RestorePcSprite();
         _pcCard = null;
+
+        try {
+            GltfLoader.DestroyLight();
+        }
+        catch (Exception) {
+            // 退出阶段
+        }
+
 
         try {
             if (_loader is not null) {
@@ -596,11 +659,50 @@ internal static class Model3D
         // 模型的局部原点不在脚底：骨骼最低点在原点下方 BoneMinY，按缩放抬回脚底。
         float groundLift = -_loader.BoneMinY * s;
 
-        dst.position = new Vector3(feet.x, feet.y + ResolveFeetLift() + YOffset + groundLift, feet.z);
+        // 水平要再右移半个精灵宽：原版角色精灵是「底左 pivot」，
+        // Point.Position 给的是精灵的<b>左下角</b>而不是中心 —— 所以视觉中心在 +半个宽。
+        // （BCS 自己换算中心锚点时 y 加的就是同一个值 0.64，见 AcsSpritePresenter。）
+        // 模型的原点在两脚中间，属于「中心」，因此必须补这一跳，否则整体偏左半个身位。
+        float halfW = ResolveSpriteHalfWidth();
+
+        dst.position = new Vector3(
+            feet.x + halfW,
+            feet.y + ResolveFeetLift() + YOffset + groundLift,
+            feet.z);
 
         // root 的 localScale.x 被 loader 设成 -1（右手→左手），这里只叠倍率，符号不要动。
         dst.localScale = new Vector3(-s, s, s);
         dst.rotation = Quaternion.Euler(0f, ResolveYaw(feet), 0f);
+    }
+
+    private static float? _spriteHalfWidth;
+
+    /// <summary>
+    /// 原版角色精灵的半宽（世界单位）。普通角色那份 <c>RenderData/chara</c> 是网格大小的一半，
+    /// 实测 0.64；<c>custom_chara</c> 的 offset 也正好是 chara 的 offset 加这一份。
+    /// 取不到就退回 0.64（同一份资源的实测值）。
+    /// </summary>
+    private static float ResolveSpriteHalfWidth()
+    {
+        if (_spriteHalfWidth is float cached) {
+            return cached;
+        }
+
+        const float Known = 0.64f;
+        try {
+            var data = ResourceCache.Load<RenderData>("Scene/Render/Data/chara");
+            var size = data?.pass?.pmesh?.size.x ?? 0f;
+            if (size > 0.01f) {
+                _spriteHalfWidth = size * 0.5f;
+                Report("sprite half width = " + _spriteHalfWidth.Value.ToString("0.###"));
+                return _spriteHalfWidth.Value;
+            }
+        }
+        catch (Exception) {
+            // 资源库还没起来
+        }
+
+        return Known;
     }
 
     private static float? _feetLift;
@@ -882,6 +984,8 @@ internal static class Model3D
         sb.Append(" | idle='").Append(IdleClipName).Append("' move='").Append(MoveClipName).Append('\'');
         sb.Append(" | 动画速度×").Append(AnimeSpeed.ToString("0.##"));
         sb.Append(" | 移动减速×").Append(WalkSlow.ToString("0.##"));
+        sb.Append(" | 材质=").Append(GltfLoader.LitMode ? "受光" : "平光")
+          .Append("×").Append(Brightness.ToString("0.##"));
         sb.Append(" | 朝向=").Append(FacingMode == Facing.Directional ? "随移动转身" : "正面朝相机");
         sb.Append("\n状态 = ").Append(Status);
 

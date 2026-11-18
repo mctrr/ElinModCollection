@@ -24,7 +24,7 @@ internal static class Model3DCommands
 {
     private const string Usage =
         " Usage: ACS.Model3D [on|off|load <path>|clip <idle> <move>|scale <n>|y <n>|yaw <deg>"
-        + "|facing billboard|directional|speed <n>|walk <n>|clips]";
+        + "|facing billboard|directional|speed <n>|walk <n>|lit on|off|light <n>|bright <n>|clips]";
 
     [ConsoleCommand]
     public static string Model3D(string arg = "")
@@ -134,6 +134,39 @@ internal static class Model3DCommands
                 ACS.Experimental.Model3D.SetWalkSlow(walk);
                 return "移动减速×" + walk.ToString("0.###", CultureInfo.InvariantCulture)
                        + "（真的走慢：一格补间被拉长，期间世界暂停）。";
+
+            case "lit":
+                if (tail.IsEmpty()) {
+                    return "当前材质 = " + (ACS.Experimental.Gltf.GltfLoader.LitMode ? "受光（有明暗）" : "平光（扁平，颜色准确）")
+                           + "。用法：ACS.Model3D lit on|off（会重载模型，几秒）";
+                }
+
+                bool on = tail.StartsWith("on", System.StringComparison.OrdinalIgnoreCase)
+                          || tail == "1" || tail.StartsWith("受", System.StringComparison.Ordinal);
+                ACS.Experimental.Model3D.SetLit(on);
+                return "材质 = " + (on ? "受光（有明暗，接近网页预览器的体积感）" : "平光（贴图原色直出）")
+                       + "，正在重载模型…";
+
+            case "light":
+                if (!float.TryParse(tail, NumberStyles.Float, CultureInfo.InvariantCulture, out float intensity)
+                    || intensity < 0f || intensity > 3f) {
+                    return "light 只接受 [0, 3] 的强度，收到 '" + tail + "'";
+                }
+
+                ACS.Experimental.Model3D.SetLightIntensity(intensity);
+                return "光照强度 = " + intensity.ToString("0.##", CultureInfo.InvariantCulture)
+                       + "（只在受光模式有用）。";
+
+            case "bright":
+            case "brightness":
+                if (!float.TryParse(tail, NumberStyles.Float, CultureInfo.InvariantCulture, out float bright)
+                    || bright < 0.1f || bright > 1.5f) {
+                    return "bright 只接受 [0.1, 1.5]，收到 '" + tail + "'";
+                }
+
+                ACS.Experimental.Model3D.SetBrightness(bright);
+                return "亮度 = " + bright.ToString("0.##", CultureInfo.InvariantCulture)
+                       + "（1.0 = 贴图原色；白发白裙可能被泛光烧白，0.85 左右一般最好看）。";
 
             default:
                 return "未知参数 '" + arg + "'。" + Usage;
