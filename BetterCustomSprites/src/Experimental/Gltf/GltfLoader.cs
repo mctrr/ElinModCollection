@@ -40,8 +40,11 @@ internal sealed class GltfLoader
     /// <summary>根节点：外面只挂这一个，缩放/位置/朝向由宿主控制。</summary>
     internal GameObject Root { get; }
 
-    /// <summary>角色的统一缩放。模型绑定姿态身高约 0.97 世界单位，本作角色约 1.3。</summary>
+    /// <summary>角色的统一缩放。模型身高归一到约 1.0 世界单位（与原版 PCC 视觉齐肩）。</summary>
     internal float UnitScale { get; private set; } = 1f;
+
+    /// <summary>骨骼包围盒的最低点（模型自身坐标）。模型原点通常不在脚底，落地要按它补偿。</summary>
+    internal float BoneMinY { get; private set; }
 
     /// <summary>绑定姿态下所有顶点的包围盒（模型自身坐标，未乘 UnitScale）。</summary>
     internal Bounds BindBounds { get; private set; }
@@ -677,15 +680,21 @@ internal sealed class GltfLoader
         // 这个系数不是「按画面猜」调出来的，是「关节 → 轮廓边缘」的固定余量。
         const float SoftTissue = 1.12f;
         BindBounds = bounds;
-        float height = Mathf.Max(0.05f, bounds.size.y) * SoftTissue;
 
-        // 本作角色身高约 1.3 世界单位（1 格）。UnitScale 把模型拉到这个高度。
-        UnitScale = 1.3f / height;
+        // 记下骨骼最低点（模型空间）：模型原点通常在身体中心而不是脚底，
+        // 落地 = 把这个点对齐到 actor 的 y（见 Model3D.Follow 的 GroundOffset）。
+        BoneMinY = bounds.min.y;
+
+        // Elin 角色贴图的「1.3 世界单位」是含头顶余白的整张图高；实际人物轮廓只占约 1.0。
+        // 实测把模型拉到 1.3 会比周围的 PCC 明显大一号，1.0 正好齐肩。
+        float height = Mathf.Max(0.05f, bounds.size.y) * SoftTissue;
+        UnitScale = 1.0f / height;
 
         _notes.Add("bind bounds center=" + bounds.center.ToString("0.###")
                    + " size=" + bounds.size.ToString("0.###")
                    + " → height=" + height.ToString("0.###")
-                   + " unitScale=" + UnitScale.ToString("0.###"));
+                   + " unitScale=" + UnitScale.ToString("0.###")
+                   + " boneMinY=" + BoneMinY.ToString("0.###"));
 
         // 蒙皮后的实际包围盒与骨骼包围盒不完全一致；给 60% 余量再叠加 updateWhenOffscreen，
         // 彻底避免「人突然消失」。

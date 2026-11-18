@@ -490,13 +490,67 @@ internal static class Model3D
         Transform src = actor.transform;
         Transform dst = root.transform;
 
+        float s = _loader.UnitScale * ScaleMul;
+
+        // 落地分两段：
+        // 1) 原版把「格子地面」画在 position - StandOffset 处（实测静止 PC 的
+        //    actor.y - 格子 y = 0.93 = data.offset.y 0.4 + PCC 网格半高 0.53）。
+        //    原版精灵 pivot 在脚底，所以它画出来正好站在地上；模型也按同一基准。
+        // 2) 模型的局部原点不在脚底（骨骼 minY 在原点下方），按骨骼最低点抬回脚底。
+        //    这段要乘缩放（模型空间 → 世界空间）。
+        float s1 = ResolveStandOffset(src.position);
+        float groundLift = -_loader.BoneMinY * s;
+
         Vector3 pos = src.position;
-        dst.position = pos + new Vector3(0f, YOffset, 0f);
+        dst.position = pos + new Vector3(0f, YOffset + groundLift - s1, 0f);
 
         // root 的 localScale.x 被 loader 设成 -1（右手→左手），这里只叠倍率，符号不要动。
-        float s = _loader.UnitScale * ScaleMul;
         dst.localScale = new Vector3(-s, s, s);
         dst.rotation = Quaternion.Euler(0f, ResolveYaw(pos), 0f);
+    }
+
+    private static float _cachedStandOffset;
+    private static Vector3 _lastStandProbe;
+
+    /// <summary>
+    /// 原版「格子地面 → actor 位置」的站姿偏移。取法：拿 PC 当前所在格子的理论 y
+    /// （<c>Point.Position</c> 的公式，本作的等距坐标），减 actor 实际 y。
+    /// 缓存到变化为止 —— PC 站在坡上 / 桥上时数值会变，走动中取的是补间中间值不能信，
+    /// 所以只在静止时更新。
+    /// </summary>
+    private static float ResolveStandOffset(Vector3 actorPos)
+    {
+        try {
+            var pc = EClass.pc;
+            if (pc is null || pc.renderer is not CardRenderer cr || cr.IsMoving) {
+                return _cachedStandOffset;
+            }
+
+            var pos = pc.pos;
+            if (pos is null) {
+                return _cachedStandOffset;
+            }
+
+            var screen = EClass.screen;
+            if (screen is null) {
+                return _cachedStandOffset;
+            }
+
+            float groundY = (pos.z - pos.x) * screen.tileAlign.y + pos.cell.height * screen.tileMap._heightMod.y;
+            float stand = actorPos.y - groundY;
+
+            // 合理窗口（0~2 格）之外的不采信：切场景瞬间 / 补间残留。
+            if (stand > 0f && stand < 2f && Mathf.Abs(stand - _cachedStandOffset) > 0.001f) {
+                _cachedStandOffset = stand;
+                _lastStandProbe = actorPos;
+                Report("stand offset = " + stand.ToString("0.####"));
+            }
+        }
+        catch (Exception) {
+            // 场景切换期照常退回缓存值
+        }
+
+        return _cachedStandOffset;
     }
 
     // 朝向平滑用的状态。按「上一帧位置」算移动方向，所以要跨帧记。
@@ -513,9 +567,9 @@ internal static class Model3D
     /// <list type="bullet">
     /// <item><see cref="Facing.Billboard"/> —— 恒等于配置的 <see cref="Yaw"/>，永远正对镜头。
     /// 观感和原版 2D 皮肤一致，不会有「半张脸」的割裂感。</item>
-    /// <item><see cref="Facing.Directional"/> —— 按角色在<b>屏幕平面</b>上的移动方向转身。
-    /// 本作是等距投影（<c>Point.Position</c>：screenX ∝ x+z，screenY ∝ z−x），所以位移向量
-    /// 直接取 <c>transform.position</c> 的 xy 差分即可，不用再折算地图坐标。</item>
+    /// <item><see cref="Facing.Directional"/> —— 朝移动方向转身。<b>WASD 优先</b>：
+    /// 键盘按住时直接读输入轴（手感最直接，松开保持最后朝向），没有键盘输入
+    /// （点地 / 寻路 / 跟随）才退回「屏幕位移差分」推断方向。</item>
     /// </list>
     /// </para>
     ///
@@ -535,19 +589,14 @@ internal static class Model3D
             _hasLastActorPos = false;
         }
         else {
-            Vector3 delta = _hasLastActorPos ? pos - _lastActorPos : Vector3.zero;
-            _lastActorPos = pos;
-            _hasLastActorPos = true;
-
-            // 位移太小时不更新（原版的移动补间会让位置每帧都有微小变化，
-            // 用 1e-4 的平方阈值滤掉抖动，避免站着不动时朝向自己乱转）。
-            if (delta.sqrMagnitude > 1e-4f) {
-                float theta = Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg;
+            Vector2 move = ResolveScreenMove(pos);
+            if (move.sqrMagnitude > 1e-6f) {
+                float theta = Mathf.Atan2(move.y, move.x) * Mathf.Rad2Deg;
                 target = Yaw - 90f - theta;
             }
             else {
-                // 停下来了：慢慢转回正面，避免侧对镜头站着。
-                target = Yaw;
+                // 没有方向信号（没按键也没位移）：保持最后朝向不动。
+                target = _smoothYaw;
             }
         }
 
@@ -559,6 +608,32 @@ internal static class Model3D
         // 每帧插 18%：60fps 下大约 0.1 秒转完，够快但不生硬。
         _smoothYaw = Mathf.LerpAngle(_smoothYaw, target, 0.18f);
         return _smoothYaw;
+    }
+
+    /// <summary>
+    /// 这一帧的「屏幕平面移动方向」。
+    /// 键盘 WASD / 方向键 → <c>EInput.axis</c>（与原版 PCC 朝向判定同一输入源，xy 即屏幕方向）；
+    /// 没有键盘输入时退回位置差分（点地 / 寻路 / AI 走位）。
+    /// </summary>
+    private static Vector2 ResolveScreenMove(Vector3 pos)
+    {
+        // EClass.pc 在模组刷新 / 读档 / 场景初始化期间本身会抛，整段必须防着。
+        try {
+            Vector2 raw = EInput.axis;
+            if (raw.sqrMagnitude > 0.001f) {
+                return raw;
+            }
+        }
+        catch (Exception) {
+            // 输入系统未就绪
+        }
+
+        Vector3 delta = _hasLastActorPos ? pos - _lastActorPos : Vector3.zero;
+        _lastActorPos = pos;
+        _hasLastActorPos = true;
+
+        // 位移太小（站着不动 / 补间抖动）返回零向量，让朝向保持不动。
+        return delta.sqrMagnitude > 1e-4f ? new Vector2(delta.x, delta.y) : Vector2.zero;
     }
 
 
@@ -575,10 +650,43 @@ internal static class Model3D
             Report("clip -> " + (desired?.Name ?? "<null>") + " (moving=" + moving + ")");
         }
 
-        // 用真实时间，<b>不乘 RenderObject.gameSpeed</b>：那个值是「整局游戏的倍速」
-        // （加速时能到 10），乘上去模型会跑得像抽风。走路观感由 AnimeSpeed 单独控制。
-        animator.Tick(Time.deltaTime * Mathf.Max(0.01f, AnimeSpeed));
+        // 播放速率分两种：
+        // - 走路：按「PC 实际一格耗时」自适应。原版 PC 的 move 循环是每格播一半
+        //   （actTime≈0.26~0.3s 播半个 walk 循环），模型按同样的节奏播，脚步才不会
+        //   比位移快。公式：rate = clipDuration * 0.5 / actTime，再乘手动倍率兜底微调。
+        // - 站立：直接用 AnimeSpeed（idle 本来就和位移无关）。
+        // 都用真实时间，不乘 RenderObject.gameSpeed（那是整局倍速，最高能到 10）。
+        float rate = AnimeSpeed;
+        if (moving) {
+            float clipDur = desired?.Duration ?? 0.6f;
+            if (clipDur > 0.01f) {
+                float actTime = ResolveActTime();
+                rate = clipDur * 0.5f / Mathf.Max(0.05f, actTime) * AnimeSpeed;
+            }
+        }
 
+        animator.Tick(Time.deltaTime * Mathf.Max(0.01f, rate));
+    }
+
+    private static float _cachedActTime;
+
+    /// <summary>
+    /// PC 走一格的实际耗时（<c>Chara.actTime</c>，随角色速度属性变化）。
+    /// 缓存 + 每秒刷新一次：actTime 不会每帧变，但加速 buff 会改它。
+    /// </summary>
+    private static float ResolveActTime()
+    {
+        try {
+            var pc = EClass.pc;
+            if (pc is not null && pc.actTime > 0.01f) {
+                _cachedActTime = pc.actTime;
+            }
+        }
+        catch (Exception) {
+            // 场景切换期
+        }
+
+        return _cachedActTime > 0.01f ? _cachedActTime : 0.3f;
     }
 
     /// <summary>移动判定：与原版 <c>CharaRenderer.IsMoving</c> 一致（格子变了 / 正在补间）。</summary>
