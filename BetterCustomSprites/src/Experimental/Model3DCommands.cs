@@ -24,7 +24,7 @@ internal static class Model3DCommands
 {
     private const string Usage =
         " Usage: ACS.Model3D [on|off|load <path>|clip <idle> <move>|scale <n>|y <n>|yaw <deg>"
-        + "|facing billboard|directional|speed <n>|walk <n>|lit on|off|light <n>|bright <n>|clips]";
+        + "|facing billboard|directional|speed <n>|walk <n>|lit on|off|light <n>|bright <n>|pitch <deg>|clips]";
 
     [ConsoleCommand]
     public static string Model3D(string arg = "")
@@ -167,6 +167,16 @@ internal static class Model3DCommands
                 ACS.Experimental.Model3D.SetBrightness(bright);
                 return "亮度 = " + bright.ToString("0.##", CultureInfo.InvariantCulture)
                        + "（1.0 = 贴图原色；白发白裙可能被泛光烧白，0.85 左右一般最好看）。";
+
+            case "pitch":
+                if (!float.TryParse(tail, NumberStyles.Float, CultureInfo.InvariantCulture, out float pitch)
+                    || pitch < -45f || pitch > 60f) {
+                    return "pitch 只接受 [-45, 60] 的角度，收到 '" + tail + "'";
+                }
+
+                ACS.Experimental.Model3D.SetPitch(pitch);
+                return "视角俯仰 = " + pitch.ToString("0.#", CultureInfo.InvariantCulture)
+                       + "°（正数 = 模型后仰，让平视的 3D 模型对上 2.5D 的俯视地图；0 = 完全立正）。";
 
             default:
                 return "未知参数 '" + arg + "'。" + Usage;

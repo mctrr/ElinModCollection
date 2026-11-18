@@ -45,6 +45,7 @@ internal static class Model3D
     private const string KeyWalkSlow = "移动减速";
     private const string KeyLit = "材质模式";
     private const string KeyLight = "光照强度";
+    private const string KeyPitch = "视角俯仰";
 
     private static readonly ManualLogSource Log = BepInEx.Logging.Logger.CreateLogSource("BCS/model3d");
 
@@ -61,6 +62,7 @@ internal static class Model3D
     private static ConfigEntry<float>? _walkSlow;
     private static ConfigEntry<string>? _lit;
     private static ConfigEntry<float>? _light;
+    private static ConfigEntry<float>? _pitch;
 
     /// <summary>呈现方式。</summary>
     internal enum Facing
@@ -93,6 +95,20 @@ internal static class Model3D
 
     /// <summary>绕 Y 轴朝向（度）。</summary>
     internal static float Yaw = 180f;
+
+    /// <summary>
+    /// 视角俯仰（度）。本作是 2.5D：地面按俯视画，角色贴图也是微微从上往下看的。
+    /// 3D 模型如果完全立着，就是「平视看到的人」站在一张俯视的地图上，观感很割裂。
+    /// 把模型整体后仰一点（头顶朝画面里倒），就能对上地图的俯视角度。
+    /// 正数 = 头顶朝画面里倒。
+    /// </summary>
+    internal static float Pitch = 18f;
+
+    /// <summary>
+    /// 深度前移量。模型写深度后，脚下的影子（地面贴片）与角色同深度、且后画，
+    /// 会整块盖住腿 —— 实测就是这样。把模型往镜头方向挪一丝，影子就正常待在脚下。
+    /// </summary>
+    internal const float DepthForward = 0.05f;
 
     internal static string IdleClipName = "Normal_Idle";
     internal static string MoveClipName = "Move_Ing";
@@ -231,6 +247,16 @@ internal static class Model3D
                 "受光模式下的方向光强度。0 = 只剩环境光（很平），1 左右开始有明显的明暗交界。",
                 new AcceptableValueRange<float>(0f, 3f)));
 
+        _pitch = cfg.Bind(
+            SectionName,
+            KeyPitch,
+            18f,
+            new ConfigDescription(
+                "视角俯仰（度）。本作是 2.5D：地面与角色贴图都是微微俯视画的，"
+                + "3D 模型完全立着会像「平视的人站在俯视的地图上」。正数 = 模型后仰（头顶朝画面里倒），"
+                + "把角度调到和地图一致；0 = 完全立正，负数 = 前倾。",
+                new AcceptableValueRange<float>(-45f, 60f)));
+
         _enable.SettingChanged += (_, _) => Apply();
         _path.SettingChanged += (_, _) => Apply();
         _scale.SettingChanged += (_, _) => Apply();
@@ -244,6 +270,7 @@ internal static class Model3D
         _walkSlow.SettingChanged += (_, _) => Apply();
         _lit.SettingChanged += (_, _) => Apply();
         _light.SettingChanged += (_, _) => Apply();
+        _pitch.SettingChanged += (_, _) => Apply();
     }
 
     internal static void Apply()
@@ -264,6 +291,7 @@ internal static class Model3D
         GltfLoader.Brightness = Brightness;
         GltfLoader.LitMode = string.Equals(_lit?.Value, "受光（有明暗）", StringComparison.Ordinal);
         GltfLoader.LightIntensity = _light?.Value ?? 1f;
+        Pitch = _pitch?.Value ?? 18f;
         FacingMode = string.Equals(_facing?.Value, "随移动方向转身", StringComparison.Ordinal)
             ? Facing.Directional
             : Facing.Billboard;
@@ -396,6 +424,16 @@ internal static class Model3D
         if (_light is not null) {
             _light.Value = Mathf.Clamp(value, 0f, 3f);
             SaveIfNeeded(_light);
+        }
+
+        Apply();
+    }
+
+    internal static void SetPitch(float value)
+    {
+        if (_pitch is not null) {
+            _pitch.Value = Mathf.Clamp(value, -45f, 60f);
+            SaveIfNeeded(_pitch);
         }
 
         Apply();
@@ -668,11 +706,14 @@ internal static class Model3D
         dst.position = new Vector3(
             feet.x + halfW,
             feet.y + ResolveFeetLift() + YOffset + groundLift,
-            feet.z);
+            feet.z - DepthForward);
 
         // root 的 localScale.x 被 loader 设成 -1（右手→左手），这里只叠倍率，符号不要动。
         dst.localScale = new Vector3(-s, s, s);
-        dst.rotation = Quaternion.Euler(0f, ResolveYaw(feet), 0f);
+
+        // 先按朝向转，再整体后仰（世界 X 轴）：后仰必须发生在世界空间，
+        // 否则角色一转身，"后仰"就成了侧倒。
+        dst.rotation = Quaternion.Euler(Pitch, 0f, 0f) * Quaternion.Euler(0f, ResolveYaw(feet), 0f);
     }
 
     private static float? _spriteHalfWidth;
@@ -912,6 +953,9 @@ internal static class Model3D
         }
 
         animator.Tick(Time.deltaTime * Mathf.Max(0.01f, rate));
+
+        // 描边外壳是一份独立的骨架副本，必须把这一帧的骨骼姿态抄过去。
+        _loader!.SyncOutline();
     }
 
     private static float _cachedActTime;

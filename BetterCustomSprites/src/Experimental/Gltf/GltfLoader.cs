@@ -51,6 +51,131 @@ internal sealed class GltfLoader
 
     internal IReadOnlyList<string> Notes => _notes;
 
+    // ---------------- 描边（反向外壳） ----------------
+
+    /// <summary>描边外壳根节点（挂在 <see cref="Root"/> 下，随它一起显隐）。</summary>
+    internal GameObject? OutlineRoot { get; private set; }
+
+    /// <summary>原模型骨骼 → 外壳骨骼 的对应表，每帧同步局部 TRS。</summary>
+    private readonly List<(Transform Src, Transform Dst)> _outlinePairs = new();
+
+    private Material? _outlineMat;
+
+    /// <summary>
+    /// 做一圈描边：把整个模型复制一份，整体放大一点点、涂成深色、只画背面（Cull Front），
+    /// 画在模型之前。这是游戏里常见的「反向外壳」描边法 —— 不需要自定义 shader，
+    /// 而本作把 Toon / Outline 那类 shader 全剥了，只有这条路。
+    ///
+    /// <para>
+    /// 必须复制整棵骨架：蒙皮网格的顶点由<b>骨骼世界矩阵</b>决定，给 SkinnedMeshRenderer
+    /// 的 transform 改缩放完全没用。所以外壳是一份独立的（同样放大过的）骨架，
+    /// 每帧把原骨架的局部 TRS 抄过去。
+    /// </para>
+    ///
+    /// <para>
+    /// 放大量是相对模型原点（脚底）的，所以描边在头部略粗、脚底几乎为 0 —— 与手绘描边
+    /// 的粗细趋势恰好一致，不算缺陷。
+    /// </para>
+    /// </summary>
+    private void BuildOutline()
+    {
+        if (Root is null || Renderers.Count == 0) {
+            return;
+        }
+
+        var shader = Shader.Find("Standard");
+        if (shader is null) {
+            _notes.Add("outline: no Standard shader, skipped");
+            return;
+        }
+
+        try {
+            // 1.025 ≈ 屏幕上一像素出头的边；再大就成"描边衣"了。
+            var clone = UnityEngine.Object.Instantiate(Root, Root.transform, false);
+            clone.name = "BCS_Model3D_outline";
+            clone.transform.localPosition = Vector3.zero;
+            clone.transform.localRotation = Quaternion.identity;
+            clone.transform.localScale = Vector3.one * OutlineExpand;
+
+            _outlineMat = new Material(shader) { name = "bcs_outline", hideFlags = HideFlags.DontSave };
+            // 深灰紫而不是纯黑：纯黑在草绿背景上太扎眼，动画描边通常是深色的同色系。
+            _outlineMat.SetColor("_Color", new Color(0.10f, 0.07f, 0.11f, 1f));
+            _outlineMat.SetFloat("_Metallic", 0f);
+            _outlineMat.SetFloat("_Glossiness", 0f);
+            if (_outlineMat.HasProperty("_Cull")) {
+                // Cull Front：只画外壳的背面。正面被剔除后，外壳只在轮廓外缘露出来一圈。
+                _outlineMat.SetFloat("_Cull", (float)CullMode.Front);
+            }
+
+            _outlineMat.SetInt("_ZWrite", 1);
+            // 画在模型之前（模型是 2000），先写深度再让模型盖住中间部分。
+            _outlineMat.renderQueue = 1990;
+
+            foreach (var r in clone.GetComponentsInChildren<Renderer>(true)) {
+                r.sharedMaterial = _outlineMat;
+                r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                r.receiveShadows = false;
+                r.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
+            }
+
+            OutlineRoot = clone;
+            // 从「根的子物体」开始配对：根自己不能配 —— 根的缩放就是外壳的放大量，
+            // 抄过去会把放大量抹掉（描边直接消失）。
+            for (int i = 0; i < Root.transform.childCount; i++) {
+                var c = Root.transform.GetChild(i);
+                if (c == clone.transform || i >= clone.transform.childCount) {
+                    continue;
+                }
+
+                CollectPairs(c, clone.transform.GetChild(i));
+            }
+        }
+        catch (Exception ex) {
+            _notes.Add("outline build failed: " + ex.GetType().Name + ": " + ex.Message);
+            OutlineRoot = null;
+        }
+    }
+
+    /// <summary>外壳放大量。1 = 不放大（等于没有描边）。</summary>
+    internal const float OutlineExpand = 1.025f;
+
+    /// <summary>
+    /// 画两份相同层级的两棵树配对（只走子层，见调用处的说明）。
+    /// 外壳是 <see cref="Root"/> 的子物体且最后追加，所以下标一一对应。
+    /// </summary>
+    private void CollectPairs(Transform src, Transform dst)
+    {
+        _outlinePairs.Add((src, dst));
+
+        int n = src.childCount;
+        for (int i = 0; i < n; i++) {
+            if (i >= dst.childCount) {
+                break;
+            }
+
+            CollectPairs(src.GetChild(i), dst.GetChild(i));
+        }
+    }
+
+    /// <summary>把原骨架这一帧的局部 TRS 抄给外壳骨架。动画推进之后调用。</summary>
+    internal void SyncOutline()
+    {
+        if (OutlineRoot is null) {
+            return;
+        }
+
+        for (int i = 0; i < _outlinePairs.Count; i++) {
+            var (src, dst) = _outlinePairs[i];
+            if (src is null || dst is null) {
+                continue;
+            }
+
+            dst.localPosition = src.localPosition;
+            dst.localRotation = src.localRotation;
+            dst.localScale = src.localScale;
+        }
+    }
+
     internal GltfLoader(GltfFile file)
     {
         _file = file;
@@ -67,6 +192,7 @@ internal sealed class GltfLoader
         BuildNodes();
         BuildMeshes();
         ComputeBindBounds();
+        BuildOutline();
     }
 
     // ---------------- 节点树 ----------------
@@ -800,6 +926,14 @@ internal sealed class GltfLoader
         }
 
         Textures.Clear();
+
+        if (_outlineMat is not null) {
+            UnityEngine.Object.Destroy(_outlineMat);
+            _outlineMat = null;
+        }
+
+        OutlineRoot = null;
+        _outlinePairs.Clear();
 
         if (Root != null) {
             UnityEngine.Object.Destroy(Root);
