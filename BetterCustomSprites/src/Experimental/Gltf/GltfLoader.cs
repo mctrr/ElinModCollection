@@ -1,0 +1,730 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ACS.Experimental.Gltf;
+
+/// <summary>
+/// 把 <see cref="GltfFile"/> 建成一棵 Unity GameObject 树。
+///
+/// <para>
+/// <b>坐标系</b>：glTF 是右手 Y-up，Unity 是左手 Y-up。两者对 +Z 的视觉解释相反，
+/// 所以整个模型要沿一个轴镜像。做法是把镜像放在<b>根节点的 <c>localScale.x = -1</c></b> 上，
+/// 网格顶点、bindpose、骨骼 TRS 全部保持 glTF 原值 —— 这是 UnityGLTF 的做法，也是唯一不用
+/// 手工推导「四元数如何共轭」的写法。
+/// </para>
+///
+/// <para>
+/// <b>为什么放根节点而不是烘焙进顶点</b>：Unity 的蒙皮结果 = <c>boneWorld * bindpose * v</c>，
+/// <b>不乘 renderer 自己的 transform</b>。骨骼在这根镜像节点之下 → 每个 <c>boneWorld</c> 都带镜像
+/// → 整体镜像。把镜像烘焙进顶点、却让骨骼保持不镜像，网格就会和骨骼错位。
+/// 代价：<c>SkinnedMeshRenderer</c> 的包围盒得手动放大，否则会被视锥错误剔除。
+/// </para>
+/// </summary>
+internal sealed class GltfLoader
+{
+    private readonly GltfFile _file;
+    private readonly GltfRoot _root;
+    private readonly List<string> _notes = new();
+
+    /// <summary>node 索引 → Transform。这是骨骼 / 动画通道的寻址表。</summary>
+    internal Transform?[] NodeTransforms { get; }
+
+    /// <summary>建好的所有网格渲染器（含身体、光环、武器）。</summary>
+    internal List<SkinnedMeshRenderer> Renderers { get; } = new();
+
+    /// <summary>建好时创建的贴图，卸载时要逐个 Destroy，否则切图累积显存。</summary>
+    internal List<Texture2D> Textures { get; } = new();
+
+    /// <summary>根节点：外面只挂这一个，缩放/位置/朝向由宿主控制。</summary>
+    internal GameObject Root { get; }
+
+    /// <summary>角色的统一缩放。模型绑定姿态身高约 0.97 世界单位，本作角色约 1.3。</summary>
+    internal float UnitScale { get; private set; } = 1f;
+
+    /// <summary>绑定姿态下所有顶点的包围盒（模型自身坐标，未乘 UnitScale）。</summary>
+    internal Bounds BindBounds { get; private set; }
+
+    internal IReadOnlyList<string> Notes => _notes;
+
+    internal GltfLoader(GltfFile file)
+    {
+        _file = file;
+        _root = file.Root;
+
+        int nodeCount = _root.Nodes?.Count ?? 0;
+        NodeTransforms = new Transform?[nodeCount];
+
+        Root = new GameObject("BCS_Model3D");
+        Root.hideFlags = HideFlags.DontSave;
+        // 右手 → 左手：只翻转 X。绕序由 Unity 对负缩放自动处理（材质另外设 Cull Off 兜底）。
+        Root.transform.localScale = new Vector3(-1f, 1f, 1f);
+
+        BuildNodes();
+        BuildMeshes();
+        ComputeBindBounds();
+    }
+
+    // ---------------- 节点树 ----------------
+
+    private void BuildNodes()
+    {
+        var nodes = _root.Nodes;
+        if (nodes is null) {
+            return;
+        }
+
+        // 第一遍：建立全部 Transform（父子关系下一遍接）。
+        for (int i = 0; i < nodes.Count; i++) {
+            var go = new GameObject(SafeName(nodes[i].Name, "node" + i));
+            go.hideFlags = HideFlags.DontSave;
+            go.transform.SetParent(Root.transform, worldPositionStays: false);
+            ApplyTrs(go.transform, nodes[i]);
+            NodeTransforms[i] = go.transform;
+        }
+
+        // 第二遍：接父子。接的时候保留局部 TRS（worldPositionStays: false）。
+        for (int i = 0; i < nodes.Count; i++) {
+            var children = nodes[i].Children;
+            if (children is null) {
+                continue;
+            }
+
+            var parent = NodeTransforms[i];
+            if (parent is null) {
+                continue;
+            }
+
+            foreach (int child in children) {
+                if (child < 0 || child >= NodeTransforms.Length || NodeTransforms[child] is null) {
+                    _notes.Add("node " + i + " child " + child + " out of range");
+                    continue;
+                }
+
+                NodeTransforms[child]!.SetParent(parent, worldPositionStays: false);
+            }
+        }
+
+        // 没有父节点的（scene 根）统一挂到 Root 下，避免它们各自飘在场景根。
+        // 之前第一遍已经 SetParent(Root)，但第二遍可能把它们挂到别的节点下 —— 这里只处理真正没有父级的。
+        for (int i = 0; i < nodes.Count; i++) {
+            var tr = NodeTransforms[i];
+            if (tr is not null && tr.parent == null) {
+                tr.SetParent(Root.transform, worldPositionStays: false);
+            }
+        }
+    }
+
+    private static void ApplyTrs(Transform tr, GltfNode node)
+    {
+        // matrix 优先（规范：两者同时出现时 matrix 优先，且 children 的 TRS 与之相乘）。
+        if (node.Matrix is { Length: 16 }) {
+            var m = new Matrix4x4();
+            for (int col = 0; col < 4; col++) {
+                for (int row = 0; row < 4; row++) {
+                    m[row, col] = node.Matrix[col * 4 + row];
+                }
+            }
+
+            // 分解成 TRS 写进 Transform：Unity 的 Transform 没有「直接给矩阵」的接口。
+            Vector3 pos = m.GetColumn(3);
+            Vector3 scale = new(m.GetColumn(0).magnitude, m.GetColumn(1).magnitude, m.GetColumn(2).magnitude);
+
+            // 负行列式 = 含镜像，Unity 的 TRS 表达不了，只能记一笔。
+            Quaternion rot = m.rotation;
+            tr.localPosition = pos;
+            tr.localRotation = rot;
+            tr.localScale = scale;
+            return;
+        }
+
+        if (node.Translation is { Length: 3 }) {
+            tr.localPosition = new Vector3(node.Translation[0], node.Translation[1], node.Translation[2]);
+        }
+
+        if (node.Rotation is { Length: 4 }) {
+            // glTF 四元数是 (x, y, z, w)，Unity 构造器也是 (x, y, z, w)。
+            tr.localRotation = new Quaternion(node.Rotation[0], node.Rotation[1], node.Rotation[2], node.Rotation[3]);
+        }
+
+        if (node.Scale is { Length: 3 }) {
+            tr.localScale = new Vector3(node.Scale[0], node.Scale[1], node.Scale[2]);
+        }
+    }
+
+    // ---------------- 网格 ----------------
+
+    private void BuildMeshes()
+    {
+        var nodes = _root.Nodes;
+        var meshes = _root.Meshes;
+        if (nodes is null || meshes is null) {
+            return;
+        }
+
+        var texCache = new Dictionary<int, Texture2D?>();
+        var matCache = new Dictionary<int, Material?>();
+
+        for (int i = 0; i < nodes.Count; i++) {
+            var node = nodes[i];
+            if (node.Mesh < 0 || node.Mesh >= meshes.Count) {
+                continue;
+            }
+
+            var holder = NodeTransforms[i];
+            if (holder is null) {
+                continue;
+            }
+
+            var mesh = meshes[node.Mesh];
+
+            // 表情嘴巴是 12 个位置完全重合的小网格（Mouth_300/305/401…），靠 UV 区分不同嘴型。
+            // 全建出来就是十二张嘴叠在一起糊成一团 —— 只留一个，其余跳过。
+            if (IsMouth(mesh.Name) && !string.Equals(mesh.Name, MouthMesh, StringComparison.OrdinalIgnoreCase)) {
+                continue;
+            }
+
+            BuildNodeMeshes(holder, node, mesh, texCache, matCache);
+        }
+    }
+
+    /// <summary>
+    /// 保留哪一个嘴型网格。蓝档案模型里 <c>Mouth_*</c> 是位置重合的表情差分，
+    /// 默认 <c>Mouth_300</c>（普通闭合）；换成 <c>Mouth_401</c> 之类就是另一个表情。
+    /// </summary>
+    internal static string MouthMesh = "Mouth_300";
+
+    private static bool IsMouth(string? meshName)
+        => meshName is not null && meshName.StartsWith("Mouth_", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 一个 node 上的所有 primitive。每个 primitive 单独一个子 GameObject：
+    /// 它们共用顶点但材质不同（这个模型的身体是「头发/脸/眉/眼嘴/身体」五层叠加），
+    /// 合到一个 Mesh 里会丢掉多材质，合成多 submesh 又要处理 material 数组，反而更绕。
+    /// </summary>
+    private void BuildNodeMeshes(
+        Transform holder,
+        GltfNode node,
+        GltfMesh mesh,
+        Dictionary<int, Texture2D?> texCache,
+        Dictionary<int, Material?> matCache)
+    {
+        var primitives = mesh.Primitives;
+        if (primitives is null || primitives.Count == 0) {
+            return;
+        }
+
+        var skins = _root.Skins;
+        GltfSkin? skin = node.Skin >= 0 && skins is not null && node.Skin < skins.Count ? skins[node.Skin] : null;
+
+        // 骨骼数组：顺序必须与 skin.joints 完全一致 —— BoneWeight.boneIndex 是相对这个数组的下标。
+        Transform[] bones = Array.Empty<Transform>();
+        Matrix4x4[] bindposes = Array.Empty<Matrix4x4>();
+
+        if (skin?.Joints is not null && skin.Joints.Count > 0) {
+            bones = new Transform[skin.Joints.Count];
+            for (int j = 0; j < skin.Joints.Count; j++) {
+                int nodeIndex = skin.Joints[j];
+                if (nodeIndex >= 0 && nodeIndex < NodeTransforms.Length && NodeTransforms[nodeIndex] is not null) {
+                    bones[j] = NodeTransforms[nodeIndex]!;
+                }
+                else {
+                    // 缺骨骼时补一个空 Transform，否则 BoneWeight 的下标会错位到别的骨头。
+                    var stub = new GameObject("stub_bone_" + j);
+                    stub.hideFlags = HideFlags.DontSave;
+                    stub.transform.SetParent(Root.transform, worldPositionStays: false);
+                    bones[j] = stub.transform;
+                }
+            }
+
+            bindposes = ReadBindposes(skin, bones.Length);
+        }
+
+        for (int p = 0; p < primitives.Count; p++) {
+            var prim = primitives[p];
+
+            if (prim.Mode != 4) {
+                _notes.Add("mesh '" + mesh.Name + "' prim " + p + " mode " + prim.Mode + " skipped (triangles only)");
+                continue;
+            }
+
+            var built = BuildPrimitive(prim, bones, bindposes);
+            if (built is null) {
+                continue;
+            }
+
+            var material = ResolveMaterial(prim.Material, texCache, matCache);
+            if (material is null) {
+                // 材质建不出来（BLEND / 缺 shader）就不画这个 primitive：与其画成白块，不如不画。
+                UnityEngine.Object.Destroy(built);
+                continue;
+            }
+
+            var go = new GameObject("prim_" + p);
+            go.hideFlags = HideFlags.DontSave;
+            go.transform.SetParent(holder, worldPositionStays: false);
+
+            var smr = go.AddComponent<SkinnedMeshRenderer>();
+            smr.sharedMesh = built;
+            smr.sharedMaterial = material;
+            smr.bones = bones;
+            // bindposes 只存在于 Mesh 上（BuildPrimitive 里已经设过），SkinnedMeshRenderer 没有这个属性。
+            smr.rootBone = bones.Length > 0 ? bones[0] : null;
+            smr.shadowCastingMode = ShadowCastingMode.Off;
+            smr.receiveShadows = false;
+            smr.skinnedMotionVectors = false;
+            // 包围盒估错时整块会消失；这个开关让它在屏幕外也更新，代价是常量级开销。
+            smr.updateWhenOffscreen = true;
+
+            Renderers.Add(smr);
+            _notes.Add("prim ok: mesh='" + mesh.Name + "' prim=" + p
+                       + " verts=" + built.vertexCount + " tris=" + (built.triangles.Length / 3)
+                       + " bones=" + bones.Length + " mat='" + material.name + "'");
+        }
+    }
+
+    private Matrix4x4[] ReadBindposes(GltfSkin skin, int expected)
+    {
+        var data = _file.ReadAccessor(skin.InverseBindMatrices);
+        if (data is null || data.Components != 16) {
+            _notes.Add("skin '" + skin.Name + "' has no usable inverseBindMatrices");
+            return new Matrix4x4[expected];
+        }
+
+        int count = Mathf.Min(expected, data.Count);
+        var result = new Matrix4x4[expected];
+        for (int i = 0; i < count; i++) {
+            result[i] = data.Mat4(i);
+        }
+
+        return result;
+    }
+
+    private Mesh? BuildPrimitive(GltfPrimitive prim, Transform[] bones, Matrix4x4[] bindposes)
+    {
+        int posIndex = prim.Attr("POSITION");
+        if (posIndex < 0) {
+            _notes.Add("primitive without POSITION skipped");
+            return null;
+        }
+
+        var positions = _file.ReadAccessor(posIndex);
+        if (positions is null || positions.Count == 0) {
+            return null;
+        }
+
+        int count = positions.Count;
+        var vertices = new Vector3[count];
+        for (int i = 0; i < count; i++) {
+            vertices[i] = positions.Vec3(i);
+        }
+
+        var mesh = new Mesh { name = "bcs_prim" };
+        mesh.hideFlags = HideFlags.DontSave;
+        // 顶点可能超过 65535（这个模型单个 primitive 只有 8184，但别赌）——始终用 32 位索引。
+        mesh.indexFormat = IndexFormat.UInt32;
+        mesh.vertices = vertices;
+
+        var normals = _file.ReadAccessor(prim.Attr("NORMAL"));
+        if (normals is not null && normals.Count == count) {
+            var n = new Vector3[count];
+            for (int i = 0; i < count; i++) {
+                n[i] = normals.Vec3(i);
+            }
+
+            mesh.normals = n;
+        }
+        else {
+            mesh.RecalculateNormals();
+        }
+
+        var uvs = _file.ReadAccessor(prim.Attr("TEXCOORD_0"));
+        if (uvs is not null && uvs.Count == count) {
+            var uv = new Vector2[count];
+            for (int i = 0; i < count; i++) {
+                // glTF 的 UV 原点在左上，Unity 在左下 → v 取反。
+                uv[i] = new Vector2(uvs.Get(i, 0), 1f - uvs.Get(i, 1));
+            }
+
+            mesh.uv = uv;
+        }
+
+        var weights = BuildBoneWeights(prim, count);
+        if (weights is not null && bones.Length > 0) {
+            mesh.boneWeights = weights;
+            mesh.bindposes = bindposes;
+        }
+
+        var indices = BuildIndices(prim, count);
+        if (indices is null || indices.Length < 3) {
+            _notes.Add("primitive without usable indices skipped");
+            UnityEngine.Object.Destroy(mesh);
+            return null;
+        }
+
+        mesh.triangles = indices;
+        // 负缩放会翻转绕序，normal 方向也会跟着错 —— 重算一次最省心，代价是构建时一次遍历。
+        if (mesh.normals.Length == count) {
+            // 保留 glTF 自带法线：它们比 RecalculateNormals 更贴合原模型（含硬边）。
+        }
+        else {
+            mesh.RecalculateNormals();
+        }
+
+        mesh.RecalculateBounds();
+        return mesh;
+    }
+
+    private BoneWeight[]? BuildBoneWeights(GltfPrimitive prim, int count)
+    {
+        var joints = _file.ReadAccessor(prim.Attr("JOINTS_0"));
+        var weights = _file.ReadAccessor(prim.Attr("WEIGHTS_0"));
+        if (joints is null || weights is null || joints.Count != count || weights.Count != count) {
+            return null;
+        }
+
+        var result = new BoneWeight[count];
+        for (int i = 0; i < count; i++) {
+            result[i] = new BoneWeight
+            {
+                boneIndex0 = (int)joints.Get(i, 0),
+                boneIndex1 = (int)joints.Get(i, 1),
+                boneIndex2 = (int)joints.Get(i, 2),
+                boneIndex3 = (int)joints.Get(i, 3),
+                weight0 = weights.Get(i, 0),
+                weight1 = weights.Get(i, 1),
+                weight2 = weights.Get(i, 2),
+                weight3 = weights.Get(i, 3),
+            };
+        }
+
+        return result;
+    }
+
+    private int[]? BuildIndices(GltfPrimitive prim, int vertexCount)
+    {
+        if (prim.Indices < 0) {
+            // 没有索引 = 顺序三角形。
+            if (vertexCount < 3) {
+                return null;
+            }
+
+            var seq = new int[vertexCount];
+            for (int i = 0; i < vertexCount; i++) {
+                seq[i] = i;
+            }
+
+            return seq;
+        }
+
+        var data = _file.ReadAccessor(prim.Indices);
+        if (data is null || data.Count < 3) {
+            return null;
+        }
+
+        var result = new int[data.Count];
+        for (int i = 0; i < data.Count; i++) {
+            int v = (int)data.Get(i, 0);
+            result[i] = v >= 0 && v < vertexCount ? v : 0;
+        }
+
+        return result;
+    }
+
+    // ---------------- 材质 ----------------
+
+    private Material? ResolveMaterial(int index, Dictionary<int, Texture2D?> texCache, Dictionary<int, Material?> matCache)
+    {
+        if (index < 0) {
+            return null;
+        }
+
+        if (matCache.TryGetValue(index, out var cached)) {
+            return cached;
+        }
+
+        var materials = _root.Materials;
+        if (materials is null || index >= materials.Count) {
+            return null;
+        }
+
+        var src = materials[index];
+
+        // BLEND 的图元（光环拖尾之类）暂时不做：alpha 混合要处理排序，而排序正是本次要绕开的东西。
+        if (string.Equals(src.AlphaMode, "BLEND", StringComparison.Ordinal)) {
+            _notes.Add("material '" + src.Name + "' alphaMode=BLEND skipped");
+            matCache[index] = null;
+            return null;
+        }
+
+        bool cutout = string.Equals(src.AlphaMode, "MASK", StringComparison.Ordinal);
+
+        Shader? shader = Shader.Find("Standard");
+        if (shader is null) {
+            shader = Shader.Find("Unlit/Texture");
+        }
+
+        if (shader is null) {
+            _notes.Add("no usable shader for material '" + src.Name + "'");
+            matCache[index] = null;
+            return null;
+        }
+
+        var mat = new Material(shader) { name = "bcs_" + SafeName(src.Name, "mat" + index) };
+        mat.hideFlags = HideFlags.DontSave;
+        string shaderName = shader.name;
+        _shaderUse.TryGetValue(shaderName, out int used);
+        _shaderUse[shaderName] = used + 1;
+
+        Texture2D? tex = null;
+        if (src.Pbr?.BaseColorTexture is not null) {
+            tex = _file.LoadTexture(src.Pbr.BaseColorTexture.Index, texCache);
+            if (tex is not null) {
+                Textures.Add(tex);
+                mat.SetTexture("_MainTex", tex);
+            }
+        }
+
+        var factor = src.Pbr?.BaseColorFactor;
+        var color = factor is { Length: 4 }
+            ? new Color(factor[0], factor[1], factor[2], factor[3])
+            : Color.white;
+
+        if (shaderName == "Standard") {
+            ConfigureStandard(mat, tex, color, cutout, src.AlphaCutoff);
+        }
+        else {
+            // 兜底路径（Unlit/Texture）：不透明、不吃光照，但**没有 cutout** ——
+            // 这个模型的身体是五层重叠网格，没 cutout 会互相盖住，只看到最后一层。
+            // 所以只在拿不到 Standard 时才会走到这里，并在日志里明说。
+            _notes.Add("material '" + src.Name + "': Standard unavailable, no alpha cutout");
+            if (mat.HasProperty("_Color")) {
+                mat.SetColor("_Color", color);
+            }
+        }
+
+        // 队列必须钉死在 2000（Geometry）：先于本作所有精灵（3000+）绘制并写深度，
+        // 精灵随后做深度测试时才会被模型正确遮挡 —— 探针实测过的唯一可行顺序。
+        // Standard 的 cutout 默认队列是 2450，不覆盖会破坏遮挡。
+        mat.renderQueue = 2000;
+        matCache[index] = mat;
+        return mat;
+    }
+
+    /// <summary>
+    /// 配一个 Standard 材质：<b>贴图走 emission 输出，albedo 归零</b>。
+    ///
+    /// <para>
+    /// <b>为什么不用常规 albedo</b>：本作为了照亮 2D 精灵把环境光设得很强（实测贴图解码、
+    /// 颜色、UV 全部正确，模型却整体过曝成白）。Standard 的漫反射吃那份环境光，
+    /// 而 <c>_EmissionColor</c> 是<b>加性、不受光照影响</b>的通道 —— 把贴图塞进
+    /// <c>_EmissionMap</c>、albedo 涂黑，输出就精确等于贴图原色，一步绕开光照。
+    /// </para>
+    ///
+    /// <para>
+    /// <b>alpha 不受影响</b>：Standard 的 alpha test 取 <c>_MainTex.a * _Color.a</c>，
+    /// 这里 <c>_MainTex</c> 仍是原贴图、<c>_Color.a = 1</c>，所以 cutout 行为与常规配置一致。
+    /// 只把 <c>_Color.rgb</c> 归零，不动 alpha。
+    /// </para>
+    ///
+    /// <para>
+    /// <b>cutout 是硬需求</b>：这个模型的身体是「头发 / 脸 / 眉 / 眼嘴 / 身体」五层完整网格叠加，
+    /// 各自靠贴图 alpha 只露出自己那块。没有 cutout 就是五层不透明层互相覆盖，只看到最上面一层。
+    /// 而本作把 <c>Unlit/Transparent Cutout</c>、<c>Legacy Shaders/Transparent/Cutout/*</c>
+    /// 全部剥离了，Standard 是唯一还能裁切的内置 shader。
+    /// </para>
+    /// </summary>
+    /// <summary>
+    /// 亮度倍率（0~1.5），由 <c>Model3D.Brightness</c> 写入。
+    /// 乘在 emission 上：1.0 会把近白贴图推进本作泛光（bloom）后处理的阈值，
+    /// 白发白裙整片烧成纯白 —— 实测 0.5 附近才能看清衣服层次。
+    /// </summary>
+    internal static float Brightness = 0.5f;
+
+    private static void ConfigureStandard(Material mat, Texture2D? tex, Color color, bool cutout, float cutoff)
+    {
+        // albedo 归零（rgb），alpha 保持 1 —— cutout 靠它，不能设 0。
+        mat.SetColor("_Color", new Color(0f, 0f, 0f, 1f));
+        mat.SetFloat("_Metallic", 0f);
+        mat.SetFloat("_Glossiness", 0f);
+
+        if (tex is not null) {
+            if (mat.HasProperty("_EmissionMap")) {
+                mat.SetTexture("_EmissionMap", tex);
+            }
+
+            // emission 只认 RGB；乘上全局亮度，避免近白贴图被 bloom 烧成一片白。
+            float b = Brightness;
+            mat.SetColor("_EmissionColor", new Color(color.r * b, color.g * b, color.b * b));
+            mat.EnableKeyword("_EMISSION");
+        }
+        else {
+            // 没有贴图只能靠 albedo 出颜色，那就别涂黑了。
+            mat.SetColor("_Color", color);
+        }
+
+        if (cutout) {
+            mat.SetFloat("_Mode", 1f);
+            mat.SetOverrideTag("RenderType", "TransparentCutout");
+            mat.SetInt("_SrcBlend", (int)BlendMode.One);
+            mat.SetInt("_DstBlend", (int)BlendMode.Zero);
+            mat.SetInt("_ZWrite", 1);
+            mat.EnableKeyword("_ALPHATEST_ON");
+            mat.DisableKeyword("_ALPHABLEND_ON");
+            mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            mat.SetFloat("_Cutoff", Mathf.Clamp(cutoff <= 0f ? 0.5f : cutoff, 0.01f, 0.99f));
+        }
+        else {
+            mat.SetFloat("_Mode", 0f);
+            mat.SetOverrideTag("RenderType", "Opaque");
+            mat.SetInt("_SrcBlend", (int)BlendMode.One);
+            mat.SetInt("_DstBlend", (int)BlendMode.Zero);
+            mat.SetInt("_ZWrite", 1);
+            mat.DisableKeyword("_ALPHATEST_ON");
+            mat.DisableKeyword("_ALPHABLEND_ON");
+            mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+        }
+
+        // 双面：角色贴图是整张图带 alpha 的多层叠加，单面剔除会从内侧看到洞。
+        if (mat.HasProperty("_Cull")) {
+            mat.SetFloat("_Cull", (float)CullMode.Off);
+        }
+    }
+
+    /// <summary>各 shader 实际被用了几次，加载完打一行，省得猜「到底命中了哪种」。</summary>
+    private readonly Dictionary<string, int> _shaderUse = new();
+
+    internal string DescribeShaderUse()
+    {
+        if (_shaderUse.Count == 0) {
+            return "shaders: <none>";
+        }
+
+        var sb = new System.Text.StringBuilder("shaders:");
+        foreach (var kv in _shaderUse) {
+            sb.Append(' ').Append(kv.Key).Append('×').Append(kv.Value);
+        }
+
+        return sb.ToString();
+    }
+
+
+    // ---------------- 尺寸 ----------------
+
+    /// <summary>
+    /// 量出模型在 bind pose 下的高度，用来把角色归一化到本作体型。
+    ///
+    /// <para>
+    /// <b>为什么不用 <c>Mesh.bounds</c></b>：那是<b>顶点在各自 mesh 局部空间</b>的范围。
+    /// 这个模型有 18 个 primitive，分别挂在不同的 node 下（光环的局部空间比身体小一个量级），
+    /// 直接合并会得到一个小得多的数字 —— 实测那样算出来是 0.633，导出后人物被放大到 2 倍。
+    /// </para>
+    ///
+    /// <para>
+    /// <b>改用骨骼</b>：bind pose 下骨骼的世界坐标就是它在该模型空间里的位置（bindpose 保证
+    /// <c>boneWorld * bindpose * v == v</c>）。遍历所有骨骼取包围盒，再按比例补上「关节到头顶 /
+    /// 脚底」的软组织余量，结果和肉眼看到的轮廓一致。测量期间临时把 Root 的缩放归 1，
+    /// 否则那个 <c>x=-1</c> 的镜像会让包围盒的 x 变成负向。
+    /// </para>
+    /// </summary>
+    private void ComputeBindBounds()
+    {
+        var tr = Root.transform;
+        Vector3 savedScale = tr.localScale;
+        Vector3 savedPos = tr.position;
+        Quaternion savedRot = tr.rotation;
+
+        tr.localScale = Vector3.one;
+        tr.position = Vector3.zero;
+        tr.rotation = Quaternion.identity;
+
+        var bounds = new Bounds(Vector3.zero, Vector3.zero);
+        bool first = true;
+
+        foreach (var smr in Renderers) {
+            if (smr is null) {
+                continue;
+            }
+
+            foreach (var bone in smr.bones) {
+                if (bone is null) {
+                    continue;
+                }
+
+                Vector3 p = bone.position;
+                if (first) {
+                    bounds = new Bounds(p, Vector3.zero);
+                    first = false;
+                }
+                else {
+                    bounds.Encapsulate(p);
+                }
+            }
+        }
+
+        tr.localScale = savedScale;
+        tr.position = savedPos;
+        tr.rotation = savedRot;
+
+        if (first) {
+            // 一根骨骼都没有（不该发生）——给一个合理的默认，别让缩放变成 0。
+            bounds = new Bounds(new Vector3(0f, 0.5f, 0f), new Vector3(0.6f, 1f, 0.6f));
+            _notes.Add("bind bounds: no bones found, using default 1.0 height");
+        }
+
+        // 骨骼只到关节：头顶、指尖、裙摆都会超出。按 1.12 倍补上软组织。
+        // 这个系数不是「按画面猜」调出来的，是「关节 → 轮廓边缘」的固定余量。
+        const float SoftTissue = 1.12f;
+        BindBounds = bounds;
+        float height = Mathf.Max(0.05f, bounds.size.y) * SoftTissue;
+
+        // 本作角色身高约 1.3 世界单位（1 格）。UnitScale 把模型拉到这个高度。
+        UnitScale = 1.3f / height;
+
+        _notes.Add("bind bounds center=" + bounds.center.ToString("0.###")
+                   + " size=" + bounds.size.ToString("0.###")
+                   + " → height=" + height.ToString("0.###")
+                   + " unitScale=" + UnitScale.ToString("0.###"));
+
+        // 蒙皮后的实际包围盒与骨骼包围盒不完全一致；给 60% 余量再叠加 updateWhenOffscreen，
+        // 彻底避免「人突然消失」。
+        foreach (var smr in Renderers) {
+            if (smr is null) {
+                continue;
+            }
+
+            var b = bounds;
+            b.Expand(0.6f);
+            smr.localBounds = b;
+        }
+    }
+
+    // ---------------- 清理 ----------------
+
+    internal void Destroy()
+    {
+        foreach (var smr in Renderers) {
+            if (smr is not null && smr.sharedMesh is not null) {
+                UnityEngine.Object.Destroy(smr.sharedMesh);
+            }
+        }
+
+        Renderers.Clear();
+
+        foreach (var tex in Textures) {
+            if (tex is not null) {
+                UnityEngine.Object.Destroy(tex);
+            }
+        }
+
+        Textures.Clear();
+
+        if (Root != null) {
+            UnityEngine.Object.Destroy(Root);
+        }
+    }
+
+    private static string SafeName(string? name, string fallback)
+        => string.IsNullOrEmpty(name) ? fallback : name!.Replace('/', '_').Replace('\\', '_');
+}

@@ -256,6 +256,7 @@ internal static class BcsConfig
         // 实验性 3D 探针（默认关）。整块功能在 src/Experimental/，删目录 + 这两行即完全回退。
         // 必须绑在 Apply() 之前：Apply 要读它的 ConfigEntry 初值。
         Experimental.Probe3D.Bind(cfg);
+        Experimental.Model3D.Bind(cfg);
 
         // 用配置文件里的值覆盖各字段的初始默认值（配置文件可能已被玩家改过）。
         Apply();
@@ -306,6 +307,7 @@ internal static class BcsConfig
 
         // 实验性 3D 探针是独立开关（实验功能不该被「诊断日志」连带打开）。
         Experimental.Probe3D.Apply();
+        Experimental.Model3D.Apply();
     }
 
     /// <summary>值被改动时（配置页滑杆 / 手改配置文件后重载）同步到各字段。</summary>
