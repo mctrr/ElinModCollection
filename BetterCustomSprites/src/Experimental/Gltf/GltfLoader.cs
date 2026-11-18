@@ -59,7 +59,7 @@ internal sealed class GltfLoader
     /// <summary>原模型骨骼 → 外壳骨骼 的对应表，每帧同步局部 TRS。</summary>
     private readonly List<(Transform Src, Transform Dst)> _outlinePairs = new();
 
-    private Material? _outlineMat;
+    private readonly List<Material> _outlineMats = new();
 
     /// <summary>
     /// 做一圈描边：把整个模型复制一份，整体放大一点点、涂成深色、只画背面（Cull Front），
@@ -90,29 +90,38 @@ internal sealed class GltfLoader
         }
 
         try {
-            // 1.025 ≈ 屏幕上一像素出头的边；再大就成"描边衣"了。
+            // 剪影法：复制一份整体放大、涂成深色的模型，画在<b>模型之前</b>且<b>不写深度</b>，
+            // 模型随后自己画上来盖住中间那块 —— 只在轮廓外缘露出的一圈深色就是描边。
+            //
+            // 为什么不是「反向外壳 / Cull Front」：那套做法要求网格是闭合的体。
+            // 这个模型的头发 / 脸 / 眉 / 裙摆全是**薄片**，Cull Front 只会把背朝镜头的
+            // 层整片涂黑（实测整个人变成一团黑），根本出不来边。
+            // 剪影法不依赖法线、也不要求闭合，薄片照样有边。
             var clone = UnityEngine.Object.Instantiate(Root, Root.transform, false);
             clone.name = "BCS_Model3D_outline";
-            clone.transform.localPosition = Vector3.zero;
             clone.transform.localRotation = Quaternion.identity;
             clone.transform.localScale = Vector3.one * OutlineExpand;
 
-            _outlineMat = new Material(shader) { name = "bcs_outline", hideFlags = HideFlags.DontSave };
-            // 深灰紫而不是纯黑：纯黑在草绿背景上太扎眼，动画描边通常是深色的同色系。
-            _outlineMat.SetColor("_Color", new Color(0.10f, 0.07f, 0.11f, 1f));
-            _outlineMat.SetFloat("_Metallic", 0f);
-            _outlineMat.SetFloat("_Glossiness", 0f);
-            if (_outlineMat.HasProperty("_Cull")) {
-                // Cull Front：只画外壳的背面。正面被剔除后，外壳只在轮廓外缘露出来一圈。
-                _outlineMat.SetFloat("_Cull", (float)CullMode.Front);
-            }
+            // 以身体中段为缩放中心，否则从脚底放大 → 头顶的边特别粗、脚下几乎没有。
+            float k = OutlineExpand;
+            float cy = BindBounds.center.y;
+            clone.transform.localPosition = new Vector3(0f, cy * (1f - k), 0f);
 
-            _outlineMat.SetInt("_ZWrite", 1);
-            // 画在模型之前（模型是 2000），先写深度再让模型盖住中间部分。
-            _outlineMat.renderQueue = 1990;
-
+            // 深色也带原贴图的 alpha：这样剪影和本体的形状完全一致，
+            // 不会在头发缝、裙摆镂空处糊出一片黑。
+            var cache = new Dictionary<Material, Material>();
             foreach (var r in clone.GetComponentsInChildren<Renderer>(true)) {
-                r.sharedMaterial = _outlineMat;
+                var src = r.sharedMaterial;
+                if (src is not null) {
+                    if (!cache.TryGetValue(src, out var dark)) {
+                        dark = MakeOutlineMaterial(shader, src);
+                        cache[src] = dark;
+                        _outlineMats.Add(dark);
+                    }
+
+                    r.sharedMaterial = dark;
+                }
+
                 r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 r.receiveShadows = false;
                 r.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
@@ -136,8 +145,47 @@ internal sealed class GltfLoader
         }
     }
 
+    /// <summary>
+    /// 由本体材质派生一份「描边用的深色材质」：同一张贴图（只为了拿 alpha 形状）、
+    /// 深色、alpha cutout、<b>不写深度</b>。
+    /// <para>
+    /// 不写深度是关键：写深度的话它会把模型本体挡在背后（整个人变黑）。
+    /// 只做深度测试 → 墙仍然能挡住它。
+    /// </para>
+    /// </summary>
+    private static Material MakeOutlineMaterial(Shader shader, Material src)
+    {
+        var mat = new Material(shader) { name = "bcs_outline_" + src.name, hideFlags = HideFlags.DontSave };
+        // 深灰紫而不是纯黑：纯黑压在草绿上太扎眼，动画描边通常也是深色同色系。
+        mat.SetColor("_Color", new Color(0.13f, 0.09f, 0.14f, 1f));
+        mat.SetFloat("_Metallic", 0f);
+        mat.SetFloat("_Glossiness", 0f);
+
+        if (src.HasProperty("_MainTex")) {
+            var tex = src.GetTexture("_MainTex");
+            if (tex is not null) {
+                mat.SetTexture("_MainTex", tex);
+            }
+        }
+
+        mat.SetFloat("_Mode", 1f);
+        mat.SetOverrideTag("RenderType", "TransparentCutout");
+        mat.SetInt("_SrcBlend", (int)BlendMode.One);
+        mat.SetInt("_DstBlend", (int)BlendMode.Zero);
+        mat.SetInt("_ZWrite", 0);
+        mat.EnableKeyword("_ALPHATEST_ON");
+        mat.DisableKeyword("_EMISSION");
+        mat.SetFloat("_Cutoff", 0.5f);
+        if (mat.HasProperty("_Cull")) {
+            mat.SetFloat("_Cull", (float)CullMode.Off);
+        }
+
+        mat.renderQueue = 1990;
+        return mat;
+    }
+
     /// <summary>外壳放大量。1 = 不放大（等于没有描边）。</summary>
-    internal const float OutlineExpand = 1.025f;
+    internal const float OutlineExpand = 1.035f;
 
     /// <summary>
     /// 画两份相同层级的两棵树配对（只走子层，见调用处的说明）。
@@ -927,10 +975,13 @@ internal sealed class GltfLoader
 
         Textures.Clear();
 
-        if (_outlineMat is not null) {
-            UnityEngine.Object.Destroy(_outlineMat);
-            _outlineMat = null;
+        foreach (var mat in _outlineMats) {
+            if (mat is not null) {
+                UnityEngine.Object.Destroy(mat);
+            }
         }
+
+        _outlineMats.Clear();
 
         OutlineRoot = null;
         _outlinePairs.Clear();
