@@ -42,6 +42,7 @@ internal static class Model3D
     private const string KeyAnimeSpeed = "动画速度";
     private const string KeyFacing = "朝向模式";
     private const string KeyBrightness = "模型亮度";
+    private const string KeyWalkSlow = "移动减速";
 
     private static readonly ManualLogSource Log = BepInEx.Logging.Logger.CreateLogSource("BCS/model3d");
 
@@ -55,6 +56,7 @@ internal static class Model3D
     private static ConfigEntry<float>? _animeSpeed;
     private static ConfigEntry<string>? _facing;
     private static ConfigEntry<float>? _brightness;
+    private static ConfigEntry<float>? _walkSlow;
 
     /// <summary>呈现方式。</summary>
     internal enum Facing
@@ -90,6 +92,17 @@ internal static class Model3D
 
     internal static string IdleClipName = "Normal_Idle";
     internal static string MoveClipName = "Move_Ing";
+
+    /// <summary>
+    /// 真实移动减速倍率。1 = 原版步速；2 = 走一格用两倍时间。
+    /// <para>
+    /// 走的是原版自己的 <c>EClass.player.renderExtraTime</c>（斜向移动就靠它把一步拖长），
+    /// 所以是<b>真的变慢</b>而不是只把动画放慢：补间变长、这期间世界也暂停，
+    /// 玩家再按也走不快。默认 1.8 —— 3D 角色的步子比 2D 贴图更容易显快。
+    /// </para>
+    /// </summary>
+    internal static float WalkSlow = 1.8f;
+
 
     /// <summary>最后一次加载/失败的一句话状态，给控制台命令看。</summary>
     internal static string Status { get; private set; } = "未加载";
@@ -185,6 +198,16 @@ internal static class Model3D
                 + "丢掉衣服和头发的层次。实测 0.5 既能看清细节又不显灰。",
                 new AcceptableValueRange<float>(0.2f, 1.5f)));
 
+        _walkSlow = cfg.Bind(
+            SectionName,
+            KeyWalkSlow,
+            1.8f,
+            new ConfigDescription(
+                "真实移动减速倍率。1 = 原版步速，2 = 走一格用两倍时间。\n"
+                + "走的是原版自己的「斜向移动延迟」通道（EClass.player.renderExtraTime），"
+                + "所以是真的变慢，不是只把动画放慢。3D 角色的步子比 2D 贴图更容易显快，默认 1.8。",
+                new AcceptableValueRange<float>(1f, 4f)));
+
         _enable.SettingChanged += (_, _) => Apply();
         _path.SettingChanged += (_, _) => Apply();
         _scale.SettingChanged += (_, _) => Apply();
@@ -195,6 +218,7 @@ internal static class Model3D
         _animeSpeed.SettingChanged += (_, _) => Apply();
         _brightness.SettingChanged += (_, _) => Apply();
         _facing.SettingChanged += (_, _) => Apply();
+        _walkSlow.SettingChanged += (_, _) => Apply();
     }
 
     internal static void Apply()
@@ -210,6 +234,7 @@ internal static class Model3D
         MoveClipName = _moveClip?.Value ?? "Move_Ing";
         AnimeSpeed = _animeSpeed?.Value ?? 1f;
         Brightness = _brightness?.Value ?? 0.5f;
+        WalkSlow = _walkSlow?.Value ?? 1.8f;
         GltfLoader.Brightness = Brightness;
         FacingMode = string.Equals(_facing?.Value, "随移动方向转身", StringComparison.Ordinal)
             ? Facing.Directional
@@ -311,6 +336,16 @@ internal static class Model3D
         Apply();
     }
 
+    internal static void SetWalkSlow(float value)
+    {
+        if (_walkSlow is not null) {
+            _walkSlow.Value = Mathf.Clamp(value, 1f, 4f);
+            SaveIfNeeded(_walkSlow);
+        }
+
+        Apply();
+    }
+
     /// <summary>true = 随移动方向转身（真 3D）；false = 正面朝向相机（立绘手感）。</summary>
     internal static void SetDirectional(bool on)
     {
@@ -407,6 +442,9 @@ internal static class Model3D
 
     internal static void Unload()
     {
+        RestorePcSprite();
+        _pcCard = null;
+
         try {
             if (_loader is not null) {
                 _loader.Destroy();
@@ -461,11 +499,14 @@ internal static class Model3D
                 }
 
                 SetVisible(false);
+                _pcCard = null;
                 return;
             }
 
             _warnedNoActor = false;
+            _pcCard = actor.owner;
             SetVisible(true);
+            HidePcSprite(actor);
             Follow(actor);
             Animate(actor);
         }
@@ -484,73 +525,175 @@ internal static class Model3D
         root.SetActive(on);
     }
 
+    // ── 隐藏原版主角 ────────────────────────────────────────────────────────
+    //
+    // 三个都不能用（都实测/源码核过）：
+    //  • actor.gameObject.SetActive(false) —— CardRenderer.Draw 每帧先 SetActive(true)，
+    //    CardActor.OnRender 自己再 SetActive(true)，关掉下一帧就被打回来，只会闪一下。
+    //  • CharaActor.OnRender 里 sr.enabled=false —— 下一帧 OnRender 会 SetVisible(true)，
+    //    而 SetVisible 只在 visible 标志变化时才写 sr.enabled，所以「直接写 enabled」其实
+    //    能撑住，但只能用在我们自己控制的时机上。
+    //  • 只藏 sr —— 帽子和手持物走 RenderData.Draw 的立即绘制，跟 sr 无关。
+    //
+    // 实际做法分三处：
+    //  1) 这里每帧把 sr / sr2 关掉（PCC 的身体就是这两个 SpriteRenderer）；
+    //  2) CharaActorPCC.OnRender 被 Model3DHidePatch 跳过（身体、武器 tile、BCS 皮肤覆盖都不画）；
+    //  3) 帽子由 Model3DHidePatch 跳过 CharaRenderer.DrawHat。
+    private static void HidePcSprite(CardActor actor)
+    {
+        if (actor.sr is not null && actor.sr.enabled) {
+            actor.sr.enabled = false;
+        }
+
+        if (actor.sr2 is not null && actor.sr2.enabled) {
+            actor.sr2.enabled = false;
+        }
+    }
+
+    /// <summary>恢复主角的贴图绘制。开关关闭 / 卸载模型时调用。</summary>
+    private static void RestorePcSprite()
+    {
+        try {
+            var actor = ResolvePcActor();
+            if (actor?.sr is not null) {
+                actor.sr.enabled = true;
+            }
+
+            if (actor?.sr2 is not null) {
+                actor.sr2.enabled = true;
+            }
+        }
+        catch (Exception) {
+            // 读档 / 退出到标题：actor 已经没了，没什么可恢复的
+        }
+    }
+
+    // 这一帧的主角（OnPreCull 里更新）。渲染补丁不能现读 EClass.pc 的 getter：
+    // 它在读档 / 换场景时会抛，而且 Chara.IsPC 是 `this == EClass.player.chara`，
+    // 一样会踩到 player 为 null。
+    private static Card? _pcCard;
+
+    /// <summary>这个角色此刻是否由 3D 模型代替（供渲染补丁判断要不要跳过原版绘制）。</summary>
+    internal static bool HidesPc(Card? card)
+    {
+        return Enabled && card is not null && ReferenceEquals(card, _pcCard);
+    }
+
     private static void Follow(CardActor actor)
     {
         var root = _loader!.Root;
-        Transform src = actor.transform;
         Transform dst = root.transform;
 
         float s = _loader.UnitScale * ScaleMul;
 
-        // 落地分两段：
-        // 1) 原版把「格子地面」画在 position - StandOffset 处（实测静止 PC 的
-        //    actor.y - 格子 y = 0.93 = data.offset.y 0.4 + PCC 网格半高 0.53）。
-        //    原版精灵 pivot 在脚底，所以它画出来正好站在地上；模型也按同一基准。
-        // 2) 模型的局部原点不在脚底（骨骼 minY 在原点下方），按骨骼最低点抬回脚底。
-        //    这段要乘缩放（模型空间 → 世界空间）。
-        float s1 = ResolveStandOffset(src.position);
+        // 站姿基准 = 原版精灵的落点，也就是 CharaRenderer.UpdatePosition 写进
+        // EClass.player.position 的那个 position（= 格子 Point.Position + 补间进度）。
+        // 不能改用 actor.transform.position：那个值在 PCC 上是
+        // p + data.offset + SubPassData.offset，而 SubPassData 每个部件都不一样
+        // （实测同一格静止时会跳到 0.41 / 0.93 两个值），拿它当基准模型就会忽沉忽浮。
+        Vector3 feet = ResolveFeet(actor);
+
+        // 模型的局部原点不在脚底：骨骼最低点在原点下方 BoneMinY，按缩放抬回脚底。
         float groundLift = -_loader.BoneMinY * s;
 
-        Vector3 pos = src.position;
-        dst.position = pos + new Vector3(0f, YOffset + groundLift - s1, 0f);
+        dst.position = new Vector3(feet.x, feet.y + ResolveFeetLift() + YOffset + groundLift, feet.z);
 
         // root 的 localScale.x 被 loader 设成 -1（右手→左手），这里只叠倍率，符号不要动。
         dst.localScale = new Vector3(-s, s, s);
-        dst.rotation = Quaternion.Euler(0f, ResolveYaw(pos), 0f);
+        dst.rotation = Quaternion.Euler(0f, ResolveYaw(feet), 0f);
     }
 
-    private static float _cachedStandOffset;
-    private static Vector3 _lastStandProbe;
+    private static float? _feetLift;
 
     /// <summary>
-    /// 原版「格子地面 → actor 位置」的站姿偏移。取法：拿 PC 当前所在格子的理论 y
-    /// （<c>Point.Position</c> 的公式，本作的等距坐标），减 actor 实际 y。
-    /// 缓存到变化为止 —— PC 站在坡上 / 桥上时数值会变，走动中取的是补间中间值不能信，
-    /// 所以只在静止时更新。
+    /// <c>Point.Position()</c> 的 y 不是脚底：原版角色精灵是「底左 pivot」，
+    /// 靠 RenderData 的 offset.y 把脚抬到地板面上。普通角色那一份（<c>chara</c>）实测 0.30 ——
+    /// BCS 自己换算中心锚点时也是这个数（<c>custom_chara</c> = 0.30 + 半身高 0.64 = 0.94）。
+    /// <para>
+    /// 这里读原版资源而不是写死：取值失败才退回 0.30（同一份数据的实测值）。
+    /// </para>
     /// </summary>
-    private static float ResolveStandOffset(Vector3 actorPos)
+    private static float ResolveFeetLift()
     {
+        if (_feetLift is float cached) {
+            return cached;
+        }
+
+        const float Known = 0.30f;
         try {
-            var pc = EClass.pc;
-            if (pc is null || pc.renderer is not CardRenderer cr || cr.IsMoving) {
-                return _cachedStandOffset;
-            }
-
-            var pos = pc.pos;
-            if (pos is null) {
-                return _cachedStandOffset;
-            }
-
-            var screen = EClass.screen;
-            if (screen is null) {
-                return _cachedStandOffset;
-            }
-
-            float groundY = (pos.z - pos.x) * screen.tileAlign.y + pos.cell.height * screen.tileMap._heightMod.y;
-            float stand = actorPos.y - groundY;
-
-            // 合理窗口（0~2 格）之外的不采信：切场景瞬间 / 补间残留。
-            if (stand > 0f && stand < 2f && Mathf.Abs(stand - _cachedStandOffset) > 0.001f) {
-                _cachedStandOffset = stand;
-                _lastStandProbe = actorPos;
-                Report("stand offset = " + stand.ToString("0.####"));
+            var data = ResourceCache.Load<RenderData>("Scene/Render/Data/chara");
+            if (data is not null) {
+                _feetLift = data.offset.y;
+                Report("feet lift = " + data.offset.y.ToString("0.###") + " (RenderData/chara offset.y)");
+                return data.offset.y;
             }
         }
         catch (Exception) {
-            // 场景切换期照常退回缓存值
+            // 资源库还没起来
         }
 
-        return _cachedStandOffset;
+        return Known;
+    }
+
+    /// <summary>
+    /// 主角这一帧的落点（世界坐标，y 就是脚底所在的平面）。
+    /// 优先用原版算好的 <c>EClass.player.position</c>（带补间、相机也读它）；
+    /// 场景刚加载 / 还没同步时退回 actor 自己的位置。
+    /// </summary>
+    private static Vector3 ResolveFeet(CardActor actor)
+    {
+        try {
+            var player = EClass.player;
+            var pc = EClass.pc;
+            if (player is not null && pc is not null && pc.isSynced) {
+                Vector3 p = player.position;
+                if (!float.IsNaN(p.x) && !float.IsNaN(p.y) && !float.IsNaN(p.z)) {
+                    return p;
+                }
+            }
+        }
+        catch (Exception) {
+            // EClass.pc / player 在换场景、读档期间会抛
+        }
+
+        return actor.transform.position;
+    }
+
+    // 走一步的减速：由 Model3DWalkPatch 在 Chara._Move 成功后调用。
+    /// <summary>
+    /// 把这一步真的走慢：向原版 <c>EClass.player.renderExtraTime</c> 叠加额外时间。
+    ///
+    /// <para>
+    /// 这个字段是原版给「斜向移动」用的（<c>Chara._Move</c> 里按 actTime × diagonalSpeed 写），
+    /// 语义是<b>把手上一格补间拉长</b>：<c>Playing.Update</c> 每帧扣它，扣到 0 之前
+    /// <c>FixedUpdate</c> 整局不推进。所以玩家按住方向键也是走完这一格才迈下一步 ——
+    /// 这才是「实际移动比原版慢」，而不是只把走路动画放慢。
+    /// </para>
+    ///
+    /// <para>
+    /// <b>必须在 <c>_Move</c> 内部（补间开始之前）写</b>：渲染器的这一步时长只在
+    /// <c>movePoint != owner.pos</c> 的那一帧取一次 <c>owner.actTime + renderExtraTime</c>。
+    /// 晚一帧写就只是「走完之后世界停一下」，看着是一顿一顿，而不是整体走慢。
+    /// </para>
+    /// </summary>
+    internal static void OnPcMoved(Chara? pc)
+    {
+        if (!Enabled || pc is null || WalkSlow <= 1.001f) {
+            return;
+        }
+
+        try {
+            var player = EClass.player;
+            if (player is null) {
+                return;
+            }
+
+            float extra = Mathf.Max(0.05f, pc.actTime) * (WalkSlow - 1f);
+            player.renderExtraTime += extra;
+        }
+        catch (Exception) {
+            // 读档 / 换场景：这一帧不加，不影响别的
+        }
     }
 
     // 朝向平滑用的状态。按「上一帧位置」算移动方向，所以要跨帧记。
@@ -651,17 +794,18 @@ internal static class Model3D
         }
 
         // 播放速率分两种：
-        // - 走路：按「PC 实际一格耗时」自适应。原版 PC 的 move 循环是每格播一半
-        //   （actTime≈0.26~0.3s 播半个 walk 循环），模型按同样的节奏播，脚步才不会
-        //   比位移快。公式：rate = clipDuration * 0.5 / actTime，再乘手动倍率兜底微调。
+        // - 走路：按「PC 实际走一格耗时」自适应。减速后一格耗时 = actTime × WalkSlow
+        //   （减速靠 renderExtraTime 拉长同一段补间），所以这里也要乘进去，
+        //   否则步子变慢、动画还在按原速播，就成了「滑步」。
+        //   一格推进半个 walk 循环：rate = clipDuration * 0.5 / 一格耗时。
         // - 站立：直接用 AnimeSpeed（idle 本来就和位移无关）。
         // 都用真实时间，不乘 RenderObject.gameSpeed（那是整局倍速，最高能到 10）。
         float rate = AnimeSpeed;
         if (moving) {
             float clipDur = desired?.Duration ?? 0.6f;
             if (clipDur > 0.01f) {
-                float actTime = ResolveActTime();
-                rate = clipDur * 0.5f / Mathf.Max(0.05f, actTime) * AnimeSpeed;
+                float stepTime = Mathf.Max(0.05f, ResolveActTime()) * Mathf.Max(1f, WalkSlow);
+                rate = clipDur * 0.5f / stepTime * AnimeSpeed;
             }
         }
 
@@ -710,12 +854,19 @@ internal static class Model3D
 
     private static CardActor? ResolvePcActor()
     {
-        var pc = EClass.pc;
-        if (pc is null) {
+        // EClass.pc 的 getter 在标题画面 / 读档 / 换场景时本身会抛 NullReferenceException，
+        // 这里必须自己吞掉：早先没包 try，进存档前刷了 1 万多条 frame failed。
+        try {
+            var pc = EClass.pc;
+            if (pc is null) {
+                return null;
+            }
+
+            return (pc.renderer as CardRenderer)?.actor;
+        }
+        catch (Exception) {
             return null;
         }
-
-        return (pc.renderer as CardRenderer)?.actor;
     }
 
     // ---------------- 诊断 ----------------
@@ -730,6 +881,7 @@ internal static class Model3D
         sb.Append(" | 朝向 ").Append(Yaw.ToString("0"));
         sb.Append(" | idle='").Append(IdleClipName).Append("' move='").Append(MoveClipName).Append('\'');
         sb.Append(" | 动画速度×").Append(AnimeSpeed.ToString("0.##"));
+        sb.Append(" | 移动减速×").Append(WalkSlow.ToString("0.##"));
         sb.Append(" | 朝向=").Append(FacingMode == Facing.Directional ? "随移动转身" : "正面朝相机");
         sb.Append("\n状态 = ").Append(Status);
 

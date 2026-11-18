@@ -24,7 +24,7 @@ internal static class Model3DCommands
 {
     private const string Usage =
         " Usage: ACS.Model3D [on|off|load <path>|clip <idle> <move>|scale <n>|y <n>|yaw <deg>"
-        + "|facing billboard|directional|speed <n>|clips]";
+        + "|facing billboard|directional|speed <n>|walk <n>|clips]";
 
     [ConsoleCommand]
     public static string Model3D(string arg = "")
@@ -124,6 +124,16 @@ internal static class Model3DCommands
                 ACS.Experimental.Model3D.SetAnimeSpeed(speed);
                 return "动画速度×" + speed.ToString("0.###", CultureInfo.InvariantCulture)
                        + "（只影响动画，不影响地图移动速度）。";
+
+            case "walk":
+                if (!float.TryParse(tail, NumberStyles.Float, CultureInfo.InvariantCulture, out float walk)
+                    || walk < 1f || walk > 4f) {
+                    return "walk 只接受 [1, 4] 的倍率（1 = 原版步速，2 = 慢一倍），收到 '" + tail + "'";
+                }
+
+                ACS.Experimental.Model3D.SetWalkSlow(walk);
+                return "移动减速×" + walk.ToString("0.###", CultureInfo.InvariantCulture)
+                       + "（真的走慢：一格补间被拉长，期间世界暂停）。";
 
             default:
                 return "未知参数 '" + arg + "'。" + Usage;
