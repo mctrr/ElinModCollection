@@ -67,12 +67,6 @@ internal sealed class GltfLoader
     /// </summary>
     internal readonly List<Transform> HaloNodes = new();
 
-    /// <summary>
-    /// 光环整组的父节点。它的局部 Z 轴正好是模型的竖直轴（实测四元数 0.5,0.5,0.5,-0.5），
-    /// 绕它慢转 = 光环绕头顶公转；只转网格自己的局部 Z 是自转，圆环对称几乎看不出来。
-    /// </summary>
-    private Transform? _haloRoot;
-
     /// <summary>半透明材质名的前缀。描边外壳用它识别「不要给这一层画深色剪影」。</summary>
     internal const string BlendMatPrefix = "bcs_blend_";
 
@@ -242,12 +236,8 @@ internal sealed class GltfLoader
             return;
         }
 
-        // 父节点慢转 = 整圈光环绕头顶公转（肉眼明显）；网格快转 = 环内图案自转。
-        if (_haloRoot is not null) {
-            _haloRoot.localRotation = _haloRoot.localRotation
-                                      * Quaternion.Euler(0f, 0f, degrees * 0.35f);
-        }
-
+        // 只做自转：绕每个网格自身的局部 Z。之前额外转父节点 HaloRoot 会让整圈光环
+        // 绕头顶公转（位置飘、角度乱），不是原版的「原地转」，已去掉。
         var spin = Quaternion.Euler(0f, 0f, degrees);
         for (int i = 0; i < HaloNodes.Count; i++) {
             var t = HaloNodes[i];
@@ -311,9 +301,6 @@ internal sealed class GltfLoader
             go.transform.SetParent(Root.transform, worldPositionStays: false);
             ApplyTrs(go.transform, nodes[i]);
             NodeTransforms[i] = go.transform;
-            if (string.Equals(nodes[i].Name, "HaloRoot", StringComparison.OrdinalIgnoreCase)) {
-                _haloRoot = go.transform;
-            }
 
             // 只收「带网格的光环节点」：名字里有 Halo 的还有 HaloRoot / FX_CH0069_Halo 这些
             // 纯父节点，转它们会带动整棵子树（光环公转而不是自转）。
@@ -857,23 +844,6 @@ internal sealed class GltfLoader
         _lightGo = null;
     }
 
-    /// <summary>
-    /// 脸部那几层（Face / Eyebrow / EyeMouth / Mouth）在受光模式下也走平光，且亮度固定 1。
-    /// <para>
-    /// 实测：受光模式把 albedo 乘 0.5 后，贴图里嘴周那圈本来很淡的粉色阴影被整体压暗，
-    /// 看起来就像戴了个灰色口罩；网页播放器里那一圈只是很轻的暖色。
-    /// 这几层本来就是贴在脸上的平面，本来就不该吃方向光 —— 强制 emission 原色输出
-    /// 才能和播放器一致。身体/头发/衣服仍按配置走受光。
-    /// </para>
-    /// </summary>
-    private static bool IsFaceMaterial(string name)
-    {
-        return name.IndexOf("Face", StringComparison.OrdinalIgnoreCase) >= 0
-               || name.IndexOf("Eyebrow", StringComparison.OrdinalIgnoreCase) >= 0
-               || name.IndexOf("EyeMouth", StringComparison.OrdinalIgnoreCase) >= 0
-               || name.IndexOf("Mouth", StringComparison.OrdinalIgnoreCase) >= 0;
-    }
-
     private static void ConfigureStandard(Material mat, Texture2D? tex, Color color, bool cutout, float cutoff)
     {
         EnsureLight();
@@ -881,11 +851,10 @@ internal sealed class GltfLoader
         mat.SetFloat("_Metallic", 0f);
         mat.SetFloat("_Glossiness", 0f);
 
-        bool face = IsFaceMaterial(mat.name);
-        float b = face ? Mathf.Max(1f, Brightness) : Brightness;
+        float b = Brightness;
 
         if (tex is not null) {
-            if (LitMode && !face) {
+            if (LitMode) {
                 // 受光：贴图走 albedo，靠方向光出明暗。rgb 乘亮度压住本作偏亮的环境光；
                 // alpha 必须保持 1（cutout 取 _MainTex.a * _Color.a，动 alpha 会整片被裁掉）。
                 mat.SetColor("_Color", new Color(b, b, b, 1f));

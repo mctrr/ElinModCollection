@@ -52,21 +52,7 @@ internal static class Model3DHidePatch
         return !Model3D.HidesPc(__instance.owner);
     }
 
-    /// <summary>
-    /// 主角自己的影子：本作的影子 pass 实测 <c>queue=4600, ZWrite=0, ZTest=Always</c>，
-    /// 后画且无条件通过深度测试 —— 模型 z 挪多靠前都会被它整块盖住（「影子浮在身上」）。
-    /// <para>
-    /// 所以只能从源头不让主角这一步影子加入。<c>drawShadow</c> 在 <c>CardRenderer.Draw</c>
-    /// 里只控制这个 RenderObject 自己的影子（物件 dummy 那条分支对角色不成立），
-    /// 置 false 不影响其他角色、家具或地板的影子。
-    /// </para>
-    /// </summary>
-    [HarmonyPrefix]
-    [HarmonyPatch(typeof(CardRenderer), nameof(CardRenderer.Draw))]
-    private static void SkipPcShadow(CardRenderer __instance, ref bool drawShadow)
-    {
-        if (Model3D.HidesPc(__instance.owner)) {
-            drawShadow = false;
-        }
-    }
+    // 影子补丁单独放在 Model3DShadowPatch —— CardRenderer.Draw 有重载，
+    // 在这里写 nameof 会让 Harmony 抛 AmbiguousMatchException，
+    // 而且会连带本类另外三个补丁（PCC/帽子/手持）一起全部不注册。
 }
