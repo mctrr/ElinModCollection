@@ -39,6 +39,7 @@ internal static class Model3D
     private const string KeyYaw = "朝向角度";
     private const string KeyIdleClip = "idle动画";
     private const string KeyMoveClip = "move动画";
+    private const string KeyAttackClip = "攻击动画";
     private const string KeyAnimeSpeed = "动画速度";
     private const string KeyFacing = "朝向模式";
     private const string KeyBrightness = "模型亮度";
@@ -56,6 +57,7 @@ internal static class Model3D
     private static ConfigEntry<float>? _yaw;
     private static ConfigEntry<string>? _idleClip;
     private static ConfigEntry<string>? _moveClip;
+    private static ConfigEntry<string>? _attackClip;
     private static ConfigEntry<float>? _animeSpeed;
     private static ConfigEntry<string>? _facing;
     private static ConfigEntry<float>? _brightness;
@@ -99,10 +101,10 @@ internal static class Model3D
     /// <summary>
     /// 视角俯仰（度）。本作是 2.5D：地面按俯视画，角色贴图也是微微从上往下看的。
     /// 3D 模型如果完全立着，就是「平视看到的人」站在一张俯视的地图上，观感很割裂。
-    /// 把模型整体后仰一点（头顶朝画面里倒），就能对上地图的俯视角度。
-    /// 正数 = 头顶朝画面里倒。
+    /// 把模型整体往镜头方向前倾一点，就能对上地图的俯视角度。
+    /// <b>负数是俯视</b>（实测比对：-30 像俯瞰；正数反而是"从下往上看她"）。
     /// </summary>
-    internal static float Pitch = 18f;
+    internal static float Pitch = -30f;
 
     /// <summary>
     /// 深度前移量。模型写深度后，脚下的影子（地面贴片）与角色同深度、且后画，
@@ -112,6 +114,11 @@ internal static class Model3D
 
     internal static string IdleClipName = "Normal_Idle";
     internal static string MoveClipName = "Move_Ing";
+    internal static string AttackClipName = "Normal_Attack_Ing";
+
+    /// <summary>光环自转角速度（度/秒）。glTF 动画里没有这一条通道，由我们每帧转。
+    /// 0 = 停；命令 ACS.Model3D halo &lt;度/秒&gt; 可实时调。</summary>
+    internal static float HaloSpinSpeed = 90f;
 
     /// <summary>
     /// 真实移动减速倍率。1 = 原版步速；2 = 走一格用两倍时间。
@@ -187,6 +194,14 @@ internal static class Model3D
             "Move_Ing",
             new ConfigDescription("移动时播放的动画名（glTF animation 名，支持子串匹配）。"));
 
+        _attackClip = cfg.Bind(
+            SectionName,
+            KeyAttackClip,
+            "Normal_Attack_Ing",
+            new ConfigDescription(
+                "攻击时播放的一次性动画名（glTF animation 名）。播完自动回 idle / move。"
+                + "留空则关闭攻击动画。"));
+
         _animeSpeed = cfg.Bind(
             SectionName,
             KeyAnimeSpeed,
@@ -250,12 +265,12 @@ internal static class Model3D
         _pitch = cfg.Bind(
             SectionName,
             KeyPitch,
-            18f,
+            -30f,
             new ConfigDescription(
                 "视角俯仰（度）。本作是 2.5D：地面与角色贴图都是微微俯视画的，"
-                + "3D 模型完全立着会像「平视的人站在俯视的地图上」。正数 = 模型后仰（头顶朝画面里倒），"
-                + "把角度调到和地图一致；0 = 完全立正，负数 = 前倾。",
-                new AcceptableValueRange<float>(-45f, 60f)));
+                + "3D 模型完全立着会像「平视的人站在俯视的地图上」。"
+                + "实测 <b>负数才对</b>：-30 左右像俯瞰，正数反而是从下往上看她。0 = 完全立正。",
+                new AcceptableValueRange<float>(-60f, 45f)));
 
         _enable.SettingChanged += (_, _) => Apply();
         _path.SettingChanged += (_, _) => Apply();
@@ -264,6 +279,7 @@ internal static class Model3D
         _yaw.SettingChanged += (_, _) => Apply();
         _idleClip.SettingChanged += (_, _) => Apply();
         _moveClip.SettingChanged += (_, _) => Apply();
+        _attackClip.SettingChanged += (_, _) => Apply();
         _animeSpeed.SettingChanged += (_, _) => Apply();
         _brightness.SettingChanged += (_, _) => Apply();
         _facing.SettingChanged += (_, _) => Apply();
@@ -285,13 +301,14 @@ internal static class Model3D
         Yaw = _yaw?.Value ?? 180f;
         IdleClipName = _idleClip?.Value ?? "Normal_Idle";
         MoveClipName = _moveClip?.Value ?? "Move_Ing";
+        AttackClipName = _attackClip?.Value ?? "Normal_Attack_Ing";
         AnimeSpeed = _animeSpeed?.Value ?? 1f;
         Brightness = _brightness?.Value ?? 0.5f;
         WalkSlow = _walkSlow?.Value ?? 1.8f;
         GltfLoader.Brightness = Brightness;
         GltfLoader.LitMode = string.Equals(_lit?.Value, "受光（有明暗）", StringComparison.Ordinal);
         GltfLoader.LightIntensity = _light?.Value ?? 1f;
-        Pitch = _pitch?.Value ?? 18f;
+        Pitch = _pitch?.Value ?? -30f;
         FacingMode = string.Equals(_facing?.Value, "随移动方向转身", StringComparison.Ordinal)
             ? Facing.Directional
             : Facing.Billboard;
@@ -432,7 +449,7 @@ internal static class Model3D
     internal static void SetPitch(float value)
     {
         if (_pitch is not null) {
-            _pitch.Value = Mathf.Clamp(value, -45f, 60f);
+            _pitch.Value = Mathf.Clamp(value, -60f, 45f);
             SaveIfNeeded(_pitch);
         }
 
@@ -561,6 +578,9 @@ internal static class Model3D
         _warnedNoActor = false;
         _hasLastActorPos = false;
         _yawInit = false;
+        _moveIdleTime = 0f;
+        _wasAttacking = false;
+        _attackPlaying = false;
     }
 
     // ---------------- 每帧 ----------------
@@ -923,11 +943,80 @@ internal static class Model3D
     }
 
 
+    // ── 动画状态：移动粘滞 + 攻击一次性 ────────────────────────────────────
+    //
+    // 走路"卡动作"的根因：原版 CharaRenderer.isMoving 在每格补间结束那一帧变 false，
+    // 下一格开始又变 true。3D 模型这边每次 moving 翻转都会 Play() 切 clip 并从 0 重播，
+    // 于是持续走路时 move/idle 来回抖（日志里实测每格一对 Move_Ing/Normal_Idle）。
+    // 修法：移动信号消失后不立刻回 idle，先保持 move 一小段时间（粘滞）。
+    private const float MoveSticky = 0.18f;
+    private static float _moveIdleTime;
+
+    // 攻击是一次性动作：只在「没在攻击 → 正在攻击」的上升沿触发一次，
+    // 之后靠动画自己的时长播完，不跟着 IsMeleeActive 反复重播。
+    private static bool _wasAttacking;
+
     private static void Animate(CardActor actor)
     {
         var animator = _animator!;
+        var owner = actor.owner as Chara;
 
-        bool moving = IsMoving(actor.owner);
+        // 光环自转与动作状态无关，放在所有分支之前（攻击 early-return 也照转）。
+        _loader!.SpinHalo(HaloSpinSpeed * Time.deltaTime);
+
+        bool movingRaw = IsMoving(actor.owner);
+        // 粘滞：只要还在动就把计时清零；停下后计时累加，超过阈值才承认"真的停了"。
+        if (movingRaw) {
+            _moveIdleTime = 0f;
+        }
+        else {
+            _moveIdleTime += Time.deltaTime;
+        }
+
+        bool moving = movingRaw || _moveIdleTime < MoveSticky;
+
+        // 攻击判定：melee / ranged / magic 任一处于活动窗口。
+        bool attacking = false;
+        if (owner is not null && !string.IsNullOrEmpty(AttackClipName)) {
+            try {
+                attacking = ACS.Frame.PlayState.IsMeleeActive(owner)
+                            || ACS.Frame.PlayState.IsRangedActive(owner)
+                            || ACS.Frame.PlayState.IsMagicCombatActive(owner);
+            }
+            catch (Exception) {
+                // 战斗状态读取失败就当没攻击，不影响 idle/move
+            }
+        }
+
+        // 上升沿：切到攻击 clip，从头播。下降沿不主动切 —— 让攻击动画自己播完。
+        bool attackStart = attacking && !_wasAttacking;
+        _wasAttacking = attacking;
+
+        if (attackStart) {
+            var atk = animator.Find(AttackClipName);
+            if (atk is not null) {
+                animator.Play(atk, restart: true);
+                Report("clip -> " + atk.Name + " (attack start)");
+                _attackPlaying = true;
+                _attackElapsed = 0f;
+                _attackDuration = atk.Duration;
+            }
+        }
+
+        // 攻击期间不切 idle/move；按 glTF 原速播满一个 clip 时长后自动退出。
+        // 注意 animator 是循环的（Tick 里对时长取模），不能用 Current==atk 判断"播完"。
+        if (_attackPlaying) {
+            _attackElapsed += Time.deltaTime;
+            if (_attackElapsed >= _attackDuration) {
+                _attackPlaying = false;
+            }
+            else {
+                animator.Tick(Time.deltaTime);
+                _loader!.SyncOutline();
+                return;
+            }
+        }
+
         var desired = animator.Find(moving ? MoveClipName : IdleClipName)
                       ?? animator.Find(IdleClipName)
                       ?? (animator.Clips.Count > 0 ? animator.Clips[0] : null);
@@ -957,6 +1046,10 @@ internal static class Model3D
         // 描边外壳是一份独立的骨架副本，必须把这一帧的骨骼姿态抄过去。
         _loader!.SyncOutline();
     }
+
+    private static bool _attackPlaying;
+    private static float _attackElapsed;
+    private static float _attackDuration;
 
     private static float _cachedActTime;
 
@@ -1025,9 +1118,11 @@ internal static class Model3D
         sb.Append(" | 缩放×").Append(ScaleMul.ToString("0.##"));
         sb.Append(" | Y偏移 ").Append(YOffset.ToString("0.###"));
         sb.Append(" | 朝向 ").Append(Yaw.ToString("0"));
-        sb.Append(" | idle='").Append(IdleClipName).Append("' move='").Append(MoveClipName).Append('\'');
+        sb.Append(" | idle='").Append(IdleClipName).Append("' move='").Append(MoveClipName)
+          .Append("' attack='").Append(AttackClipName).Append('\'');
         sb.Append(" | 动画速度×").Append(AnimeSpeed.ToString("0.##"));
-        sb.Append(" | 移动减速×").Append(WalkSlow.ToString("0.##"));
+        sb.Append(" | 移动减速×").Append(WalkSlow.ToString("0.##"))
+          .Append(" | 光环").Append(HaloSpinSpeed.ToString("0")).Append("°/s");
         sb.Append(" | 材质=").Append(GltfLoader.LitMode ? "受光" : "平光")
           .Append("×").Append(Brightness.ToString("0.##"));
         sb.Append(" | 朝向=").Append(FacingMode == Facing.Directional ? "随移动转身" : "正面朝相机");

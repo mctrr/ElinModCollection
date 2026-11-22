@@ -23,8 +23,9 @@ namespace ACS.Experimental;
 internal static class Model3DCommands
 {
     private const string Usage =
-        " Usage: ACS.Model3D [on|off|load <path>|clip <idle> <move>|scale <n>|y <n>|yaw <deg>"
-        + "|facing billboard|directional|speed <n>|walk <n>|lit on|off|light <n>|bright <n>|pitch <deg>|clips]";
+        " Usage: ACS.Model3D [on|off|load <path>|clip <idle> <move> [attack]|scale <n>|y <n>|yaw <deg>"
+        + "|facing billboard|directional|speed <n>|walk <n>|lit on|off|light <n>|bright <n>|pitch <deg>"
+        + "|halo <deg/s>|clips]";
 
     [ConsoleCommand]
     public static string Model3D(string arg = "")
@@ -62,12 +63,17 @@ internal static class Model3DCommands
             case "clip": {
                 string[] parts = tail.Split(new[] { ' ' }, System.StringSplitOptions.RemoveEmptyEntries);
                 if (parts.Length < 2) {
-                    return "用法：ACS.Model3D clip <idle动画名> <move动画名>";
+                    return "用法：ACS.Model3D clip <idle动画名> <move动画名> [攻击动画名]";
                 }
 
                 ACS.Experimental.Model3D.IdleClipName = parts[0];
                 ACS.Experimental.Model3D.MoveClipName = parts[1];
-                return "idle='" + parts[0] + "' move='" + parts[1] + "'";
+                if (parts.Length >= 3) {
+                    ACS.Experimental.Model3D.AttackClipName = parts[2];
+                }
+
+                return "idle='" + parts[0] + "' move='" + parts[1] + "' attack='"
+                       + ACS.Experimental.Model3D.AttackClipName + "'";
             }
 
             case "scale":
@@ -168,15 +174,25 @@ internal static class Model3DCommands
                 return "亮度 = " + bright.ToString("0.##", CultureInfo.InvariantCulture)
                        + "（1.0 = 贴图原色；白发白裙可能被泛光烧白，0.85 左右一般最好看）。";
 
+            case "halo":
+                if (!float.TryParse(tail, NumberStyles.Float, CultureInfo.InvariantCulture, out float halo)
+                    || halo < -360f || halo > 360f) {
+                    return "halo 只接受 [-360, 360] 的角速度（度/秒，0 = 停），收到 '" + tail + "'";
+                }
+
+                ACS.Experimental.Model3D.HaloSpinSpeed = halo;
+                return "光环自转 = " + halo.ToString("0", CultureInfo.InvariantCulture)
+                       + "°/s（0 = 停；只改运行时，不写配置）。";
+
             case "pitch":
                 if (!float.TryParse(tail, NumberStyles.Float, CultureInfo.InvariantCulture, out float pitch)
-                    || pitch < -45f || pitch > 60f) {
-                    return "pitch 只接受 [-45, 60] 的角度，收到 '" + tail + "'";
+                    || pitch < -60f || pitch > 45f) {
+                    return "pitch 只接受 [-60, 45] 的角度，收到 '" + tail + "'";
                 }
 
                 ACS.Experimental.Model3D.SetPitch(pitch);
                 return "视角俯仰 = " + pitch.ToString("0.#", CultureInfo.InvariantCulture)
-                       + "°（正数 = 模型后仰，让平视的 3D 模型对上 2.5D 的俯视地图；0 = 完全立正）。";
+                       + "°（负数 = 俯视（-30 左右最像地图角度）；0 = 完全立正；正数 = 从下往上看）。";
 
             default:
                 return "未知参数 '" + arg + "'。" + Usage;

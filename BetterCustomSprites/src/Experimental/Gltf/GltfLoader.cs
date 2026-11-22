@@ -62,6 +62,21 @@ internal sealed class GltfLoader
     private readonly List<Material> _outlineMats = new();
 
     /// <summary>
+    /// 头上的光环节点。glTF 的 33 条动画里光环 0 条通道（实测），也就是模型自己不会转 ——
+    /// 网页播放器/原游戏是另外让它转的。这里留出来由宿主每帧给它加自转。
+    /// </summary>
+    internal readonly List<Transform> HaloNodes = new();
+
+    /// <summary>
+    /// 光环整组的父节点。它的局部 Z 轴正好是模型的竖直轴（实测四元数 0.5,0.5,0.5,-0.5），
+    /// 绕它慢转 = 光环绕头顶公转；只转网格自己的局部 Z 是自转，圆环对称几乎看不出来。
+    /// </summary>
+    private Transform? _haloRoot;
+
+    /// <summary>半透明材质名的前缀。描边外壳用它识别「不要给这一层画深色剪影」。</summary>
+    internal const string BlendMatPrefix = "bcs_blend_";
+
+    /// <summary>
     /// 做一圈描边：把整个模型复制一份，整体放大一点点、涂成深色、只画背面（Cull Front），
     /// 画在模型之前。这是游戏里常见的「反向外壳」描边法 —— 不需要自定义 shader，
     /// 而本作把 Toon / Outline 那类 shader 全剥了，只有这条路。
@@ -112,6 +127,12 @@ internal sealed class GltfLoader
             var cache = new Dictionary<Material, Material>();
             foreach (var r in clone.GetComponentsInChildren<Renderer>(true)) {
                 var src = r.sharedMaterial;
+                if (src is not null && src.name.StartsWith(BlendMatPrefix, StringComparison.Ordinal)) {
+                    // 半透明拖尾不再画一份深色剪影：那会在光环外糊出一圈脏边。
+                    r.enabled = false;
+                    continue;
+                }
+
                 if (src is not null) {
                     if (!cache.TryGetValue(src, out var dark)) {
                         dark = MakeOutlineMaterial(shader, src);
@@ -180,7 +201,10 @@ internal sealed class GltfLoader
             mat.SetFloat("_Cull", (float)CullMode.Off);
         }
 
-        mat.renderQueue = 1990;
+        // 必须晚于地板 pass（实测 queue=1998、写深度）：1990 时描边先画，
+        // 随后整块地板盖上来，轮廓就整个看不见了。1999 仍在模型（2000）之前，
+        // 模型照常覆盖中间；地板该挡住模型的地方深度测试的照样挡住描边。
+        mat.renderQueue = 1999;
         return mat;
     }
 
@@ -202,6 +226,34 @@ internal sealed class GltfLoader
             }
 
             CollectPairs(src.GetChild(i), dst.GetChild(i));
+        }
+    }
+
+    /// <summary>
+    /// 让光环自转。glTF 的 33 条动画里光环 0 条通道（实测），网页播放器/原游戏是另外转的。
+    /// <para>
+    /// 转的是<b>带网格的光环节点自己的局部 Z 轴</b>：光环是 XY 平面上的一圈贴图，
+    /// 法线就是局部 Z，绕它转等于「图案在环内旋转」，不会带着整棵光环子树乱飞。
+    /// </para>
+    /// </summary>
+    internal void SpinHalo(float degrees)
+    {
+        if (HaloNodes.Count == 0 || Mathf.Abs(degrees) < 1e-5f) {
+            return;
+        }
+
+        // 父节点慢转 = 整圈光环绕头顶公转（肉眼明显）；网格快转 = 环内图案自转。
+        if (_haloRoot is not null) {
+            _haloRoot.localRotation = _haloRoot.localRotation
+                                      * Quaternion.Euler(0f, 0f, degrees * 0.35f);
+        }
+
+        var spin = Quaternion.Euler(0f, 0f, degrees);
+        for (int i = 0; i < HaloNodes.Count; i++) {
+            var t = HaloNodes[i];
+            if (t is not null) {
+                t.localRotation = t.localRotation * spin;
+            }
         }
     }
 
@@ -259,6 +311,19 @@ internal sealed class GltfLoader
             go.transform.SetParent(Root.transform, worldPositionStays: false);
             ApplyTrs(go.transform, nodes[i]);
             NodeTransforms[i] = go.transform;
+            if (string.Equals(nodes[i].Name, "HaloRoot", StringComparison.OrdinalIgnoreCase)) {
+                _haloRoot = go.transform;
+            }
+
+            // 只收「带网格的光环节点」：名字里有 Halo 的还有 HaloRoot / FX_CH0069_Halo 这些
+            // 纯父节点，转它们会带动整棵子树（光环公转而不是自转）。
+            // 这个是实测结构：mesh 12 = 光环本体，13/14 = 拖尾，都是带网格的叶子。
+            string? nodeName = nodes[i].Name;
+            if (nodes[i].Mesh >= 0
+                && nodeName is not null
+                && nodeName.IndexOf("Halo", StringComparison.OrdinalIgnoreCase) >= 0) {
+                HaloNodes.Add(go.transform);
+            }
         }
 
         // 第二遍：接父子。接的时候保留局部 TRS（worldPositionStays: false）。
@@ -628,14 +693,9 @@ internal sealed class GltfLoader
 
         var src = materials[index];
 
-        // BLEND 的图元（光环拖尾之类）暂时不做：alpha 混合要处理排序，而排序正是本次要绕开的东西。
-        if (string.Equals(src.AlphaMode, "BLEND", StringComparison.Ordinal)) {
-            _notes.Add("material '" + src.Name + "' alphaMode=BLEND skipped");
-            matCache[index] = null;
-            return null;
-        }
+        bool blend = string.Equals(src.AlphaMode, "BLEND", StringComparison.Ordinal);
 
-        // 一律走 cutout，不看 glTF 声明的 alphaMode。
+        // 一律走 cutout，不看 glTF 声明的 alphaMode（BLEND 除外，下面单独配半透明）。
         // 这个模型里 Weapon / Hair / Face / Eyebrow / Body / Halo 都写的是 OPAQUE，
         // 但它们其实是**同一张全身尺寸的平面**，各自靠贴图 alpha 只露出自己那块 ——
         // 按 OPAQUE 画就是「头发盖住脸、脸盖住眼嘴」。导出器把 alphaMode 写错是常态，
@@ -653,7 +713,10 @@ internal sealed class GltfLoader
             return null;
         }
 
-        var mat = new Material(shader) { name = "bcs_" + SafeName(src.Name, "mat" + index) };
+        var mat = new Material(shader)
+        {
+            name = (blend ? BlendMatPrefix : "bcs_") + SafeName(src.Name, "mat" + index)
+        };
         mat.hideFlags = HideFlags.DontSave;
         string shaderName = shader.name;
         _shaderUse.TryGetValue(shaderName, out int used);
@@ -674,7 +737,12 @@ internal sealed class GltfLoader
             : Color.white;
 
         if (shaderName == "Standard") {
-            ConfigureStandard(mat, tex, color, cutout, src.AlphaCutoff);
+            if (blend) {
+                ConfigureBlend(mat, tex, color);
+            }
+            else {
+                ConfigureStandard(mat, tex, color, cutout, src.AlphaCutoff);
+            }
         }
         else {
             // 兜底路径（Unlit/Texture）：不透明、不吃光照，但**没有 cutout** ——
@@ -689,7 +757,13 @@ internal sealed class GltfLoader
         // 队列必须钉死在 2000（Geometry）：先于本作所有精灵（3000+）绘制并写深度，
         // 精灵随后做深度测试时才会被模型正确遮挡 —— 探针实测过的唯一可行顺序。
         // Standard 的 cutout 默认队列是 2450，不覆盖会破坏遮挡。
-        mat.renderQueue = 2000;
+        // 半透明拖尾例外：必须晚于不透明模型（2450），但早于本作精灵（3000+），
+        // 这样墙（2000，写深度）仍然挡得住它，而它又能叠在光环本体上。
+        mat.renderQueue = blend ? 2450 : 2000;
+        if (blend) {
+            _notes.Add("material '" + src.Name + "': alpha blend enabled (queue 2450, ZWrite off)");
+        }
+
         matCache[index] = mat;
         return mat;
     }
@@ -783,6 +857,23 @@ internal sealed class GltfLoader
         _lightGo = null;
     }
 
+    /// <summary>
+    /// 脸部那几层（Face / Eyebrow / EyeMouth / Mouth）在受光模式下也走平光，且亮度固定 1。
+    /// <para>
+    /// 实测：受光模式把 albedo 乘 0.5 后，贴图里嘴周那圈本来很淡的粉色阴影被整体压暗，
+    /// 看起来就像戴了个灰色口罩；网页播放器里那一圈只是很轻的暖色。
+    /// 这几层本来就是贴在脸上的平面，本来就不该吃方向光 —— 强制 emission 原色输出
+    /// 才能和播放器一致。身体/头发/衣服仍按配置走受光。
+    /// </para>
+    /// </summary>
+    private static bool IsFaceMaterial(string name)
+    {
+        return name.IndexOf("Face", StringComparison.OrdinalIgnoreCase) >= 0
+               || name.IndexOf("Eyebrow", StringComparison.OrdinalIgnoreCase) >= 0
+               || name.IndexOf("EyeMouth", StringComparison.OrdinalIgnoreCase) >= 0
+               || name.IndexOf("Mouth", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
     private static void ConfigureStandard(Material mat, Texture2D? tex, Color color, bool cutout, float cutoff)
     {
         EnsureLight();
@@ -790,9 +881,11 @@ internal sealed class GltfLoader
         mat.SetFloat("_Metallic", 0f);
         mat.SetFloat("_Glossiness", 0f);
 
+        bool face = IsFaceMaterial(mat.name);
+        float b = face ? Mathf.Max(1f, Brightness) : Brightness;
+
         if (tex is not null) {
-            float b = Brightness;
-            if (LitMode) {
+            if (LitMode && !face) {
                 // 受光：贴图走 albedo，靠方向光出明暗。rgb 乘亮度压住本作偏亮的环境光；
                 // alpha 必须保持 1（cutout 取 _MainTex.a * _Color.a，动 alpha 会整片被裁掉）。
                 mat.SetColor("_Color", new Color(b, b, b, 1f));
@@ -836,6 +929,59 @@ internal sealed class GltfLoader
         }
 
         // 双面：角色贴图是整张图带 alpha 的多层叠加，单面剔除会从内侧看到洞。
+        if (mat.HasProperty("_Cull")) {
+            mat.SetFloat("_Cull", (float)CullMode.Off);
+        }
+    }
+
+    /// <summary>
+    /// BLEND 材质（这个模型里只有光环拖尾 <c>FX_MAT_Halo_Trail_01</c>）：真正的 Alpha Blend。
+    /// <para>
+    /// 之前是直接跳过，结果光环只有一圈硬边本体、没有原游戏那种柔和拖尾。
+    /// 排序问题用「钉死队列」绕开：不透明层 2000、这里 2450、本作精灵 3000+，
+    /// 墙先写深度所以照样挡得住；拖尾自己不写深度，不会把后面的精灵挖洞。
+    /// </para>
+    /// </summary>
+    private void ConfigureBlend(Material mat, Texture2D? tex, Color color)
+    {
+        EnsureLight();
+
+        mat.SetFloat("_Metallic", 0f);
+        mat.SetFloat("_Glossiness", 0f);
+
+        // 光环拖尾贴图本身是不透明度很高的纯色，直接按 alpha=1 混合会变成一把
+        // 实心紫色刀刃（实机截图）。整体压到 0.45 才接近播放器里的柔光拖影。
+        float alpha = color.a * 0.45f;
+
+        if (tex is not null) {
+            float b = Brightness;
+            if (LitMode) {
+                mat.SetColor("_Color", new Color(color.r * b, color.g * b, color.b * b, alpha));
+            }
+            else {
+                // 平光：albedo 的 rgb 归零，颜色走 emission（加性、不受光照影响）；
+                // alpha 必须留在 _Color.a 上，Standard 的混合系数取的是 _MainTex.a * _Color.a。
+                mat.SetColor("_Color", new Color(0f, 0f, 0f, alpha));
+                if (mat.HasProperty("_EmissionMap")) {
+                    mat.SetTexture("_EmissionMap", tex);
+                }
+
+                mat.SetColor("_EmissionColor", new Color(color.r * b, color.g * b, color.b * b));
+                mat.EnableKeyword("_EMISSION");
+            }
+        }
+        else {
+            mat.SetColor("_Color", new Color(color.r, color.g, color.b, alpha));
+        }
+
+        mat.SetFloat("_Mode", 3f);
+        mat.SetOverrideTag("RenderType", "Transparent");
+        mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+        mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+        mat.SetInt("_ZWrite", 0);
+        mat.EnableKeyword("_ALPHABLEND_ON");
+        mat.DisableKeyword("_ALPHATEST_ON");
+        mat.DisableKeyword("_ALPHAPREMULTIPLY_ON");
         if (mat.HasProperty("_Cull")) {
             mat.SetFloat("_Cull", (float)CullMode.Off);
         }
