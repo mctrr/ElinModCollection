@@ -204,8 +204,8 @@ BCS 绕开 Unity 解码器自己 inflate + 反 filter，按**帧边界**切成�
 
 ## 配置页
 
-原版模组配置页（EA 23.350+ 的 ModConfig）会自动出现 BCS 的设置项，7 组 19 项：
-**渲染路径 / 主角贴图 / 移动动画 / 贴图缓存 / 热重载 / 诊断 / 场景预热**。
+原版模组配置页（EA 23.350+ 的 ModConfig）会自动出现 BCS 的设置项，6 组 18 项：
+**主角贴图 / 移动动画 / 贴图缓存 / 热重载 / 诊断 / 场景预热**。
 bool → 开关、带范围的数字 → 滑杆，每行自带复位按钮。
 
 配置页、控制台、手改配置文件共用同一份 `ConfigEntry`（`BcsConfig` 是唯一写入口），三者不会互相覆盖。
@@ -248,8 +248,7 @@ BetterCustomSprites/
       ├─ GameStartPatch.cs    # Game.Load / Scene.Init / Scene.OnUpdate 总入口
       ├─ TuningCommands.cs    # ACS.* 控制台命令（调参 / 缓存 / 诊断）
       ├─ Render/              # 角色渲染路径
-      │  ├─ RenderFramePatch.cs      # NPC：CardActor 帧 → ACS clip（夜间版）
-      │  ├─ LegacyRenderFramePatch.cs # 同上，2.5.0 旧路径（稳定版）
+      │  ├─ RenderFramePatch.cs      # NPC：CardActor 帧 → ACS clip
       │  ├─ PccRenderPatch.cs        # PC：CharaActorPCC 上 ACS 覆盖
       │  ├─ AcsSpritePresenter.cs    # 缩放约定、底边对齐、bottom-pivot
       │  ├─ SpriteDataInvalidation.cs # 贴图作废后令在场 actor 重新取片
