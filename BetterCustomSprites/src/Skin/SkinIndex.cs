@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using ACS.API;
 using ACS.Patches;
@@ -87,15 +86,6 @@ internal static class SkinIndex
     /// 2 元素数组，而归一在渲染路径上每帧每角色都要跑。
     /// </summary>
     private static readonly char[] PathSeparators = { '/', '\\' };
-
-    /// <summary>
-    /// acs_override → 独立皮肤解析缓存。键 = 当前皮肤 id + "|" + override 值；null 也要缓存，
-    /// 否则每帧都会去 Texture 编目查一遍。热重载时由 <see cref="ClearOverrideCache"/> 清空。
-    /// </summary>
-    private static readonly Dictionary<string, SpriteReplacer?> OverrideSkinCache =
-        new(StringComparer.OrdinalIgnoreCase);
-
-    internal static void ClearOverrideCache() => OverrideSkinCache.Clear();
 
     /// <summary>
     /// 把任意形态的皮肤 id / 文件名归一到 <c>dictSkins</c> 的 base key：
@@ -286,88 +276,6 @@ internal static class SkinIndex
     }
 
     /// <summary>
-    /// <c>acs_override</c> 的两种语义：
-    /// 1) 差分前缀（旧行为）：当前皮 suffixes 里已有 <c>_acs_&lt;override&gt;.*</c>，由 FrameChoice 按前缀选片；
-    /// 2) 独立皮肤（新支持）：override 值本身或「当前皮肤id_override」是 Texture 目录里的一整套皮肤
-    ///    （底图 + <c>_acs_*</c>），此时整张 suffixes 换成那套，GetPrefix 也必须返回 null，
-    ///    否则 FrameChoice 会拿 override 当前缀去找 <c>_acs_&lt;override&gt;.move</c>，全落空。
-    ///
-    /// 典型用法（Drama）：
-    /// <code>tg.SetPortraitOverride("UN_pcr_shishihua_yongzhuang");
-    /// tg.mapStr.Set("acs_override", "yongzhuang");</code>
-    /// 立绘走原版 API，动态贴图走这里；素材 <c>pcr_shishihua_yongzhuang</c> 是独立皮肤文件夹。
-    ///
-    /// 前缀模式优先：当前皮已有该前缀的真实片时返回 null，不抢它的控制权。
-    /// 结果按 (当前皮肤id|override) 缓存（null 也缓存），热重载时清空。
-    /// </summary>
-    internal static bool TryResolveFullSkinOverride(Chara? chara, out SpriteReplacer? skin)
-    {
-        skin = null;
-        if (chara is null) {
-            return false;
-        }
-
-        string? raw;
-        try {
-            if (!chara.mapStr.TryGetValue("acs_override", out raw) || raw.IsEmpty()) {
-                return false;
-            }
-        }
-        catch (Exception) {
-            return false;
-        }
-
-        string currentId = NormalizeId(ReadIdSafe(chara));
-        string key = currentId + "|" + raw;
-        if (OverrideSkinCache.TryGetValue(key, out var cached)) {
-            skin = cached;
-            return skin is not null;
-        }
-
-        SpriteReplacer? found = null;
-        try {
-            var current = Lookup(chara, ensure: false, wantRow: false);
-            if (current.Suffixes is not null) {
-                string head = "_acs_" + raw + ".";
-                string plain = "_acs_" + raw;
-                foreach (string k in current.Suffixes.Keys) {
-                    if (k.StartsWith(head, StringComparison.OrdinalIgnoreCase)
-                        || k.Equals(plain, StringComparison.OrdinalIgnoreCase)) {
-                        // 前缀片存在 → 旧行为优先，不接管。
-                        OverrideSkinCache[key] = null;
-                        return false;
-                    }
-                }
-            }
-
-            // 候选顺序：完整 id（"pcr_shishihua_yongzhuang"）→ 当前皮 + "_" + 短名（"yongzhuang"）。
-            var candidates = new List<string>(2);
-            string rawId = NormalizeId(raw);
-            if (!rawId.IsEmpty()) {
-                candidates.Add(rawId);
-            }
-            if (!currentId.IsEmpty() && !rawId.IsEmpty() && !rawId.Equals(currentId, StringComparison.OrdinalIgnoreCase)) {
-                candidates.Add(currentId + "_" + rawId);
-            }
-
-            foreach (string id in candidates) {
-                var candidate = Table(id) ?? TextureSkinCatalog.EnsureSkin(id);
-                if (candidate is not null && AcsSuffixes.HasRealClip(candidate)) {
-                    found = candidate;
-                    break;
-                }
-            }
-        }
-        catch (Exception ex) {
-            AcsMod.Warn("[BCS] acs_override resolve failed: " + ex.Message);
-        }
-
-        OverrideSkinCache[key] = found;
-        skin = found;
-        return found is not null;
-    }
-
-    /// <summary>
     /// 当前皮可播的 <c>_acs_*</c> 后缀表；没有真实 ACS 返回 null。
     /// 这是渲染热路径（<c>GetAcsClip</c>）唯一的皮肤入口。
     ///
@@ -379,12 +287,6 @@ internal static class SkinIndex
         var skin = Lookup(chara, ensure: false, wantRow: false);
         if (!skin.HasAcs) {
             return null;
-        }
-
-        // acs_override 指向独立皮肤：整张片表换成那套（立绘由 SetPortraitOverride 单独管）。
-        // 不绑 owner.spriteReplacer —— 那会改动底图 / GetSprite 的答案，两套 API 各管各的。
-        if (TryResolveFullSkinOverride(chara, out var overrideSkin) && overrideSkin?.suffixes is not null) {
-            return overrideSkin.suffixes;
         }
 
         var owner = chara!;
