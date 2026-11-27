@@ -65,6 +65,25 @@ internal static class StaticCombatCatalog
             return applied;
         }
 
+        // 原版 ListSkins 用文件名直接当 key，素材里 NJYM_objC_819_2 .png 这种带空格的
+        // 名字会让 dictSkins 的 key 和 ini 里干净的 id 对不上。建一份归一索引兜底，
+        // 只在 ListSkins（读档 / 打开换肤界面）时跑一次，不进渲染热路径。
+        var byNormalizedId = new Dictionary<string, SpriteReplacer>(StringComparer.OrdinalIgnoreCase);
+        foreach (var kv in dictSkins) {
+            if (kv.Value is null) {
+                continue;
+            }
+
+            string key = SkinIndex.NormalizeId(kv.Key);
+            if (!key.IsEmpty() && !byNormalizedId.ContainsKey(key)) {
+                byNormalizedId[key] = kv.Value;
+            }
+        }
+
+        SpriteReplacer? FindSkin(string id)
+            => dictSkins.TryGetValue(id, out var exact) ? exact
+               : (byNormalizedId.TryGetValue(SkinIndex.NormalizeId(id), out var normalized) ? normalized : null);
+
         foreach (var pair in StaticCombatByBase) {
             string baseId = pair.Key;
             string sourceId = pair.Value;
@@ -73,12 +92,13 @@ internal static class StaticCombatCatalog
             }
 
             try {
-                if (dictSkins.TryGetValue(baseId, out var existingBase)
-                    && HasStaticCombat(existingBase)) {
+                var existingBase = FindSkin(baseId);
+                if (existingBase is not null && HasStaticCombat(existingBase)) {
                     continue;
                 }
 
-                if (!dictSkins.TryGetValue(sourceId, out var sourceSkin) || sourceSkin is null) {
+                var sourceSkin = FindSkin(sourceId);
+                if (sourceSkin is null) {
                     WarnStaticCombatSourceMissingOnce(sourceId, baseId);
                     continue;
                 }
@@ -89,7 +109,8 @@ internal static class StaticCombatCatalog
                     continue;
                 }
 
-                if (!dictSkins.TryGetValue(baseId, out var baseSkin) || baseSkin is null) {
+                var baseSkin = FindSkin(baseId);
+                if (baseSkin is null) {
                     baseSkin = new SpriteReplacer {
                         data = combatData,
                     };

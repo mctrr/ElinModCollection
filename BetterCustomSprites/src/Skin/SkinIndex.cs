@@ -138,7 +138,10 @@ internal static class SkinIndex
             id = id.Substring(0, staticCombatIdx);
         }
 
-        return id;
+        // 素材文件名可能在扩展名前带空格（实测 NJYM_objC_819_2 .png）。原版 ListSkins
+        // 直接拿文件名做 dictSkins 的 key，而 ini / c_idSpriteReplacer 里写的是干净 id，
+        // 不带这一刀就永远查不到。Trim() 在无空白时返回原实例，热路径零分配。
+        return id.Trim();
     }
 
     /// <summary>
