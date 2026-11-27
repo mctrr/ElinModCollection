@@ -92,6 +92,16 @@ tg.mapStr.Set("acs_override", "yongzhuang")
 [*] 第二行让 ACS 走 [b]yongzhuang[/b] 前缀，即 _acs_yongzhuang / _acs_yongzhuang.combat 等
 [/list]
 
+acs_override 也可指向[b]独立皮肤文件夹[/b]（整张贴图 + _acs_* 一次换掉，立绘仍由 SetPortraitOverride 管）：
+
+[code]
+tg.SetPortraitOverride("UN_pcr_shishihua_yongzhuang")
+tg.mapStr.Set("acs_override", "pcr_shishihua_yongzhuang")
+[/code]
+
+短名 [b]yongzhuang[/b] 同样可用（自动拼当前皮肤 id → pcr_shishihua_yongzhuang）。
+当前皮肤已有 _acs_yongzhuang.* 差分片时优先按前缀处理（旧行为不变）。
+
 [h2]查找顺序[/h2]
 
 每一帧按以下顺序查找第一个存在的动画：

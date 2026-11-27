@@ -1704,6 +1704,12 @@ public static class PlayState
     public static string? GetPrefix(Chara chara, bool snow = false)
     {
         if (chara.mapStr.TryGetValue("acs_override", out string overrideClip)) {
+            // acs_override 指向独立皮肤文件夹（整张 suffixes 已被 ResolveSuffixes 换掉）：
+            // 不能再把它当前缀去查 _acs_<override>.<state>，那套片是无前缀的。
+            if (SkinIndex.TryResolveFullSkinOverride(chara, out _)) {
+                return null;
+            }
+
             return overrideClip;
         }
 

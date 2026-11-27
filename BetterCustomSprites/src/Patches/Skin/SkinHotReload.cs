@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using ACS.API;
+using ACS.Skin;
 using ACS.Tiling;
 using UnityEngine;
 
@@ -323,6 +324,7 @@ internal static class SkinHotReload
             // 之前加载失败过的（半张图 / 尺寸超限）现在文件改好了，允许重试。
             SpriteDataLoadSpritesPatch.ClearFailureCaches();
             SkinEditUiPatch.ClearThumbs();
+            SkinIndex.ClearOverrideCache();
 
             int hit = 0;
 
