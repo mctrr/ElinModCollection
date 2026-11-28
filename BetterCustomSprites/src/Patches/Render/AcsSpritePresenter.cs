@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using ACS.Frame;
+using ACS.Skin;
 using UnityEngine;
 
 namespace ACS.Patches;
@@ -253,6 +254,38 @@ internal static class AcsSpritePresenter
         // 位置只由站立基准 + 标定常数决定：横向回本格，纵向半身入地。
         // 不叠加 pass.offset —— 那份数据是为 PCC 多部件 mesh 调的，对整图立绘无意义。
         tr.position = new Vector3(stand.x, stand.y + LyingDropY, stand.z);
+    }
+
+    /// <summary>
+    /// 把当前帧分片自己的 <c>.pref</c> 里的 x/y/z 偏移叠加到 actor 的世界坐标上。
+    /// <para>
+    /// 与 vanilla 底图 pref（<c>pref.x/y/z</c> 在 <c>CharaRenderer.OnRender</c> 加到 RenderParam）
+    /// 相同口径：<b>x 按左右镜像取反，y/z 不翻</b>。调用方传的 <paramref name="flip"/> 必须与
+    /// 该角色本帧绘制方向一致（NPC 用 <c>owner.flipX</c>，PC 用 BCS 算出的 sr.flipX）。
+    /// </para>
+    /// 叠加语义：底图 pref 已由 vanilla 应用；这里只加分片那份增量，不覆盖底图。
+    /// 只在 <c>_acs_</c> 分片上有意义——底图调用方直接跳过。
+    /// </summary>
+    internal static void ApplyClipPrefOffset(CardActor actor, SpriteData? data, bool flip)
+    {
+        if (data is null || data.path.IsEmpty() || actor.transform is null) {
+            return;
+        }
+
+        if (data.path.IndexOf("_acs_", StringComparison.Ordinal) < 0) {
+            return;
+        }
+
+        Vector3 off = SkinListPatch.ResolveClipPrefOffset(data);
+        if (off == Vector3.zero) {
+            return;
+        }
+
+        Vector3 pos = actor.transform.position;
+        pos.x += off.x * (flip ? -1f : 1f);
+        pos.y += off.y;
+        pos.z += off.z;
+        actor.transform.position = pos;
     }
 
     /// <summary>镜像 <c>CardActor.OnRender</c> 对 offset / offsetBack 的选择。</summary>

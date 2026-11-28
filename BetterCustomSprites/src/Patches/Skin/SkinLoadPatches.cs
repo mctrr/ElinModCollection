@@ -560,6 +560,9 @@ internal class SkinListPatch
     /// <summary>分片自己 .pref 的 scaleTex；与底图缓存分开，换素材时一起清。</summary>
     private static readonly Dictionary<string, int> ClipPrefPpuCache = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>分片自己 .pref 的 x/y/z 偏移；换素材时一起清。</summary>
+    private static readonly Dictionary<string, Vector3> ClipPrefOffsetCache = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// 文件名 @N（clip.ScaleTex）优先；没标 @N 时读<b>分片自己旁边的 .pref</b>；
     /// 分片没声明再回落到「本皮肤底图的 .pref scaleTex」——作者可以只在底图上声明一次
@@ -623,6 +626,42 @@ internal class SkinListPatch
         }
         catch (Exception) {
             return 0;
+        }
+    }
+
+    /// <summary>
+    /// 读分片同目录同名 .pref 的 x/y/z 位置偏移。vanilla 的 pref.x/y/z 是 float（ints/100），
+    /// 但作者写文件用的是整数（如 x=16 → 0.16）；这里与 SourcePref.ReadFromIni 同口径：
+    /// 原样读整数，交给调用方按 0.01f 换算成世界单位。
+    /// <para>
+    /// 只缓存非全零值：作者中途补写 .pref 后本局内也能生效，不必重启。
+    /// </para>
+    /// </summary>
+    internal static Vector3 ResolveClipPrefOffset(SpriteData? data)
+    {
+        if (data is null || data.path.IsEmpty()) {
+            return Vector3.zero;
+        }
+
+        try {
+            if (ClipPrefOffsetCache.TryGetValue(data.path, out var cached)) {
+                return cached;
+            }
+
+            string pref = data.path + ".pref";
+            var v = new Vector3(
+                ReadIniInt(pref, "x") / 100f,
+                ReadIniInt(pref, "y") / 100f,
+                ReadIniInt(pref, "z") / 100f);
+
+            if (v != Vector3.zero) {
+                ClipPrefOffsetCache[data.path] = v;
+            }
+
+            return v;
+        }
+        catch (Exception) {
+            return Vector3.zero;
         }
     }
 
@@ -882,6 +921,7 @@ internal class SkinListPatch
         SkinTextureReuse.Suppress();
         SkinBasePpuCache.Clear(); // pref scaleTex 可能刚改过
         ClipPrefPpuCache.Clear();
+        ClipPrefOffsetCache.Clear();
         SpriteDataLoadSpritesPatch.ClearFailureCaches(); // 素材换好了允许再试一次
         SkinEditUiPatch.ClearThumbs(); // 换肤列表的首帧缩略图一起失效
         if (dict is null) {

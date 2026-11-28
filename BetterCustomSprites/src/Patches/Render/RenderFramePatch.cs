@@ -212,6 +212,9 @@ internal class RenderFramePatch
                     PlayState.StopOneShotIfLastFrame(chara, data.frame, __instance.spriteIndex);
                 }
 
+                // 分片 .pref 的 x/y/z 偏移：必须在原版按 RenderParam 摆好位置之后叠加，
+                // flip 口径与 vanilla pref.x 一致（按 owner.flipX 镜像）。
+                AcsSpritePresenter.ApplyClipPrefOffset(__instance, data, chara.flipX);
                 AcsSpritePresenter.ApplyDeadOrSleepPose(chara, __instance);
                 AcsSpritePresenter.ProbePose("NPC", chara, __instance, p.y);
             }

@@ -166,6 +166,9 @@ internal class PccRenderPatch
         }
         ApplyAcsSprite(__instance, data, p);
         if (owner is not null) {
+            // 分片 .pref 偏移叠加在 alignDy / 原版定位之后；躺姿重算以它为基准，
+            // 所以 die/dead/sleep 姿态同样带上分片偏移。flip 与 ApplyAcsSprite 写入的 sr.flipX 一致。
+            AcsSpritePresenter.ApplyClipPrefOffset(__instance, data, __instance.sr?.flipX ?? false);
             // 睡觉 / 死亡：按整图重算横躺落点（见 ApplyDeadOrSleepPose 注释）
             AcsSpritePresenter.ApplyDeadOrSleepPose(owner, __instance);
             AcsSpritePresenter.ProbePose("PC", owner, __instance, p.y);
