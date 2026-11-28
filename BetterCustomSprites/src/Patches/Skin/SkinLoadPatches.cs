@@ -557,16 +557,19 @@ internal class SkinListPatch
     /// <summary>无 @N 的 clip 跟随所属皮肤底图 pref 的 scaleTex；缓存避免每次 LoadSprites 都读盘。</summary>
     private static readonly Dictionary<string, int> SkinBasePpuCache = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>分片自己 .pref 的 scaleTex；与底图缓存分开，换素材时一起清。</summary>
+    private static readonly Dictionary<string, int> ClipPrefPpuCache = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
-    /// 文件名 @N（clip.ScaleTex）优先；没标 @N 时回落到「本皮肤底图的 .pref scaleTex」——
-    /// 作者只在底图上声明一次密度（scaleTex = 400），所有 _acs_ 片都按同一 PPU 切。
+    /// 文件名 @N（clip.ScaleTex）优先；没标 @N 时读<b>分片自己旁边的 .pref</b>；
+    /// 分片没声明再回落到「本皮肤底图的 .pref scaleTex」——作者可以只在底图上声明一次
+    /// （scaleTex = 400），也可以给单片单独写一份覆盖。三段都没有时返回 100。
     /// 底图路径推导：clip 文件名里第一个 _acs_ 之前即皮肤 id，同目录优先、上一级次之
     /// （分别对应「acs 片平铺在 Texture/」与「acs 片收在 Texture/&lt;id&gt;/」两种布局）。
-    /// 没有 pref 或没有 @N 的老皮肤返回 0 → 调用方按 100 处理，行为与旧版一致。
     /// </summary>
     internal static int ResolveDensityPpu(SpriteData data) => ResolveDensityPpu(data, out _);
 
-    /// <param name="source">密度来源，仅供日志：filename(@N) / basePref(&lt;id&gt;.pref) / default(100)。</param>
+    /// <param name="source">密度来源，仅供日志：filename(@N) / clipPref(&lt;片名&gt;.pref) / basePref(&lt;id&gt;.pref) / default(100)。</param>
     internal static int ResolveDensityPpu(SpriteData data, out string source)
     {
         source = "default";
@@ -575,6 +578,12 @@ internal class SkinListPatch
             if (clip is { ScaleTex: > 0 } && clip.ScaleTex != 100) {
                 source = "filename";
                 return clip.ScaleTex;
+            }
+
+            int clipPpu = ResolveClipPrefPpu(data);
+            if (clipPpu > 0) {
+                source = "clipPref";
+                return clipPpu;
             }
 
             int skinPpu = ResolveSkinBasePpu(data);
@@ -587,6 +596,34 @@ internal class SkinListPatch
         }
 
         return 100;
+    }
+
+    /// <summary>
+    /// 读分片同目录同名 .pref 的 scaleTex。直接从文本读，不走 data.pref.ints[25] ——
+    /// 后者被 <see cref="SkinPrefPatch.StripAcsScaleTexOnLoad"/> 剥成 0，是历史决策留下的死值。
+    /// 只缓存有效值，作者补写 .pref 后本局内也能生效。
+    /// </summary>
+    internal static int ResolveClipPrefPpu(SpriteData? data)
+    {
+        try {
+            if (data is null || data.path.IsEmpty()) {
+                return 0;
+            }
+
+            if (ClipPrefPpuCache.TryGetValue(data.path, out int cached)) {
+                return cached;
+            }
+
+            int v = ReadPrefScaleTex(data.path + ".pref");
+            if (v > 0) {
+                ClipPrefPpuCache[data.path] = v;
+            }
+
+            return v;
+        }
+        catch (Exception) {
+            return 0;
+        }
     }
 
     internal static int ResolveSkinBasePpu(SpriteData? data)
@@ -844,6 +881,7 @@ internal class SkinListPatch
         // 这次是用户主动换素材后要重读磁盘：贴图跨重建复用必须让路，否则新图看不到。
         SkinTextureReuse.Suppress();
         SkinBasePpuCache.Clear(); // pref scaleTex 可能刚改过
+        ClipPrefPpuCache.Clear();
         SpriteDataLoadSpritesPatch.ClearFailureCaches(); // 素材换好了允许再试一次
         SkinEditUiPatch.ClearThumbs(); // 换肤列表的首帧缩略图一起失效
         if (dict is null) {
