@@ -320,6 +320,13 @@ internal static class SkinHotReload
             // 刚把贴图作废，跨重建复用必须让路，否则会把作废的旧贴图搬回来。
             SkinTextureReuse.Suppress();
 
+            // PREF 变更：三张从 .pref 文本派生的缓存必须先作废，否则密度 / 偏移读到的
+            // 还是旧值。x/y/z 偏移是每帧渲染时经 ResolveClipPrefOffset 读的，清完缓存
+            // 下一帧自动生效；密度则要配合下面的 Invalidate 重建切片。
+            if (stats.Pref > 0) {
+                SkinListPatch.ClearPrefCaches();
+            }
+
             // 之前加载失败过的（半张图 / 尺寸超限）现在文件改好了，允许重试。
             SpriteDataLoadSpritesPatch.ClearFailureCaches();
             SkinEditUiPatch.ClearThumbs();
@@ -404,12 +411,12 @@ internal static class SkinHotReload
 
         if ((kind & AssetKind.Pref) != 0)
         {
-            // 原版按 PPU = 100 * scaleTex 切 sprite；密度没变就不用动贴图。
-            float scaleTex = data.pref?.ScaleTex ?? 1f;
+            // 不用 data.pref.ScaleTex 的新旧比较来判断——ACS 分片的 scaleTex 被
+            // SkinPrefPatch.StripAcsScaleTexOnLoad 剥成 1f，比较恒等，改 pref 永远刷不出来。
+            // pref 改动手数远少于 PNG，无条件重读 + 重建切片：既覆盖分片密度
+            // （ResolveDensityPpu 读的是文本，不是被剥的 ints[25]），也不漏任何键。
             data.LoadPref();
-            if (!Mathf.Approximately(scaleTex, data.pref?.ScaleTex ?? 1f)) {
-                Invalidate(data, stats);
-            }
+            Invalidate(data, stats);
         }
 
         return true;

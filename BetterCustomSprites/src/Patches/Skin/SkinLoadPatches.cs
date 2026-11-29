@@ -914,14 +914,24 @@ internal class SkinListPatch
     /// Drop already-sliced ACS sprites so the next ListSkins / display path recuts.
     /// Used by ACS.ReloadAcs after the user replaces PNGs on disk.
     /// </summary>
+    /// <summary>
+    /// 作废三张从 .pref 文本派生出来的缓存（底图密度 / 分片密度 / 分片 x-y-z 偏移）。
+    /// <see cref="ClearLoadedSprites"/>（手动重载）与 <see cref="SkinHotReload.Apply"/>
+    /// （文件监视）共用同一入口 —— 任何一条改 pref 的路径都不能漏掉其中一张。
+    /// </summary>
+    internal static void ClearPrefCaches()
+    {
+        SkinBasePpuCache.Clear();
+        ClipPrefPpuCache.Clear();
+        ClipPrefOffsetCache.Clear();
+    }
+
     internal static void ClearLoadedSprites()
     {
         var dict = SpriteReplacer.dictSkins;
         // 这次是用户主动换素材后要重读磁盘：贴图跨重建复用必须让路，否则新图看不到。
         SkinTextureReuse.Suppress();
-        SkinBasePpuCache.Clear(); // pref scaleTex 可能刚改过
-        ClipPrefPpuCache.Clear();
-        ClipPrefOffsetCache.Clear();
+        ClearPrefCaches(); // pref scaleTex / x-y-z 可能刚改过
         SpriteDataLoadSpritesPatch.ClearFailureCaches(); // 素材换好了允许再试一次
         SkinEditUiPatch.ClearThumbs(); // 换肤列表的首帧缩略图一起失效
         if (dict is null) {
