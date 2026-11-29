@@ -138,10 +138,10 @@ internal static class TuningCommands
     }
 
     /// <summary>查询 / 开关「皮肤热加载」（<see cref="SkinHotReload"/>，默认关）。
-    /// 用法：ACS.HotReload          → 查询状态（监视目录数 / 待处理 / 已作废次数）
-    ///      ACS.HotReload on       → 打开：监视贴图目录，游戏外改完 PNG 自动重载
+    /// 用法：ACS.HotReload          → 查询状态
+    ///      ACS.HotReload on       → 打开：切回游戏窗口时按 mtime 重读改过的 png / ini / pref
     ///      ACS.HotReload off      → 关闭
-    /// 打开后用 Aseprite 之类改完 PNG 存盘，1.5 秒后游戏内自动重读（角色下次进画面时生效）。
+    /// 打开后用 Aseprite 之类改完图存盘，切回游戏窗口即重读（角色下次渲染时生效）。
     /// 只处理「改已有图」；新增 / 删除 / 改名要敲一次 ACS.ReloadAcs。
     /// </summary>
     [ConsoleCommand]

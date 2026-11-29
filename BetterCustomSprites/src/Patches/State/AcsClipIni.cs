@@ -88,9 +88,8 @@ internal static class AcsClipIni
 
             string text = sb.ToString();
 
-            // 内容没变就不写盘。File.Write* 即使内容逐字节相同也会刷新 mtime，而
-            // SkinHotReload 正在监视 .ini：每写一次就等于自己造一次文件变更事件
-            // （白刷一轮失效 + 日志）。皮肤表重建会反复走到这里，幂等是必须的。
+            // 内容没变就不写盘。File.Write* 即使内容逐字节相同也会刷新 mtime，
+            // 切回窗口时会被热加载当成 .ini 变更重读一遍。皮肤表重建会反复走到这里，幂等是必须的。
             try {
                 if (File.Exists(path) && File.ReadAllText(path) == text) {
                     return;

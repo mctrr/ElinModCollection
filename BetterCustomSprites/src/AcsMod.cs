@@ -102,7 +102,7 @@ internal class AcsMod : BaseUnityPlugin
 
         SkinTextureReuse.Tick();
 
-        SkinHotReload.Tick();
+        // 皮肤热加载走原版 OnApplicationFocus postfix（切回窗口时扫 mtime），不再每帧 Tick。
     }
 
     /// <summary>

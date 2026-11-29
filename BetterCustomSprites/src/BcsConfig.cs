@@ -265,9 +265,6 @@ internal static class BcsConfig
         GreetPrewarm.WarmCmove = _warmCmove?.Value ?? false;
         SkinHotReload.Enabled = _hotReload?.Value ?? false;
 
-        // 监视器是真资源（FileSystemWatcher 句柄），跟着开关启停；放在 Apply 末尾保证字段都就位。
-        SkinHotReload.Sync();
-
         // 诊断总开关。只门控 Info，Warn/Error 永远输出。
         AcsMod.DiagnosticLog = _diagnosticLog?.Value ?? false;
 
