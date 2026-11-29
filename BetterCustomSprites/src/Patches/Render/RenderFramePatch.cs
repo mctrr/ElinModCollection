@@ -204,17 +204,23 @@ internal class RenderFramePatch
         }
 
         try {
+            var data = __instance.spriteData;
+
+            // 分片 .pref 的 x/y/z 偏移：必须在原版按 RenderParam 摆好位置之后叠加，
+            // flip 口径与 vanilla pref.x 一致（按 owner.flipX 镜像）。
+            // 不能塞进 c_idSpriteReplacer 门禁里：原生自定义角色（角色 id 即皮肤 id，
+            // 走 sourceCard/renderRow 的 replacer）c_idSpriteReplacer 为空，但一样会拿到
+            // _acs_ 片 —— 门禁会把它们的偏移整段吞掉（改 pref 完全没反应）。
+            // ApplyClipPrefOffset 自带 _acs_ 路径与空值判断，对所有角色调用都安全。
+            AcsSpritePresenter.ApplyClipPrefOffset(__instance, data, chara.flipX);
+
             if (!chara.c_idSpriteReplacer.IsEmpty()) {
                 // 必须放在 postfix：prefix 里 spriteData 还是上一帧的，
                 // 会拿上一帧的单帧 idle 判断，把刚激活的 greet 直接结束掉。
-                var data = __instance.spriteData;
                 if (data is not null && data.frame <= 1) {
                     PlayState.StopOneShotIfLastFrame(chara, data.frame, __instance.spriteIndex);
                 }
 
-                // 分片 .pref 的 x/y/z 偏移：必须在原版按 RenderParam 摆好位置之后叠加，
-                // flip 口径与 vanilla pref.x 一致（按 owner.flipX 镜像）。
-                AcsSpritePresenter.ApplyClipPrefOffset(__instance, data, chara.flipX);
                 AcsSpritePresenter.ApplyDeadOrSleepPose(chara, __instance);
                 AcsSpritePresenter.ProbePose("NPC", chara, __instance, p.y);
             }
