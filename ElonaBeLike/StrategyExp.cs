@@ -22,7 +22,13 @@ namespace ElonaBeLike;
 [HarmonyPatch]
 internal static class CommandStrategyExp
 {
-    /// <summary>照搬 GoalCombat.Run 里自动战斗那一行的数值，不做额外放大。</summary>
+    /// <summary>
+    /// 照搬 GoalCombat.Run 里自动战斗那一行的数值，不做额外放大。
+    /// 2026-11-30 本体更新把 <c>Card.ModExp</c> 第二参数从 int 改成 float。旧编译产物绑定的是
+    /// (int,int) 的 token，进游戏后在 Chara.Tick postfix 处抛 MissingMethodException（红字）。
+    /// 所以这里必须写 float 字面量（20f），让编译器绑定到新签名 (int,float)；
+    /// <c>ElementContainer.ModExp(int,float,bool)</c> 签名没变，别一起改。
+    /// </summary>
     private const float StrategyExpPerTurn = 20f;
 
     [HarmonyPostfix]
