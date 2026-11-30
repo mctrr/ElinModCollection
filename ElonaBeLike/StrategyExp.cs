@@ -9,7 +9,7 @@ namespace ElonaBeLike;
 ///     if (this is GoalAutoCombat)
 ///     {
 ///         if (owner.IsPC) { ActionMode.Adv.SetTurbo(...); }
-///         owner.ModExp(135, 20);      // SKILL.strategy = 135
+///         owner.ModExp(135, 20f);     // SKILL.strategy = 135（2026-11-30 本体签名由 int 改为 float）
 ///     }
 /// 也就是说「自动战斗每回合 +20 战略经验」是原版里战略经验的唯一来源，而且它只在
 /// PC 自己跑 GoalAutoCombat 时触发。队友作战跑的是普通 GoalCombat（this is GoalAutoCombat 为 false），
@@ -23,7 +23,7 @@ namespace ElonaBeLike;
 internal static class CommandStrategyExp
 {
     /// <summary>照搬 GoalCombat.Run 里自动战斗那一行的数值，不做额外放大。</summary>
-    private const int StrategyExpPerTurn = 20;
+    private const float StrategyExpPerTurn = 20f;
 
     [HarmonyPostfix]
     [HarmonyPatch(typeof(Chara), nameof(Chara.Tick))]
