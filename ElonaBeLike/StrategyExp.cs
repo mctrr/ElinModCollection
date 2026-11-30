@@ -51,7 +51,10 @@ internal static class CommandStrategyExp
             return;
         }
 
-        __instance.ModExp(SKILL.strategy, StrategyExpPerTurn);
+        // 下沉调用到 ElementContainer.ModExp(int,float,bool)：该签名在稳定版/夜间版完全一致，
+        // 绕开 Card.ModExp 在 2026-11-30 由 (int,int) 改为 (int,float) 的本体签名变化，一个 DLL 两版通吃。
+        // Chara.isChara 恒 true，Card.ModExp 里那句守卫原本就恒通过，语义等价。
+        __instance.elements.ModExp(SKILL.strategy, StrategyExpPerTurn);
         Plugin.LogDebug($"命令交战 -> PC 战略经验 +{StrategyExpPerTurn}");
     }
 }

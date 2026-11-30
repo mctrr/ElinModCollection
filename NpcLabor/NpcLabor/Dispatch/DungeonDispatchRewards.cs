@@ -1571,12 +1571,14 @@ return false;
             }
 
             int exploreTotal = explore + (specialtyId == DungeonDispatchMission.SkillExplore ? specialtyAmt : 0);
-            c.ModExp(DungeonDispatchMission.SkillExplore, exploreTotal);
-            c.ModExp(DungeonDispatchMission.SkillLockpick, lockpick);
-            c.ModExp(DungeonDispatchMission.SkillGather, gather);
+            // 下沉到 ElementContainer.ModExp(int,float,bool)：两版签名一致，绕开 Card.ModExp 的
+            // (int,int)→(int,float) 本体改动，一个 DLL 兼容稳定版与夜间版。Chara.isChara 恒 true，语义等价。
+            c.elements.ModExp(DungeonDispatchMission.SkillExplore, exploreTotal);
+            c.elements.ModExp(DungeonDispatchMission.SkillLockpick, lockpick);
+            c.elements.ModExp(DungeonDispatchMission.SkillGather, gather);
             if (specialtyId > 0 && specialtyId != DungeonDispatchMission.SkillExplore && specialtyAmt > 0)
             {
-                c.ModExp(specialtyId, specialtyAmt);
+                c.elements.ModExp(specialtyId, specialtyAmt);
             }
 
             string name;
