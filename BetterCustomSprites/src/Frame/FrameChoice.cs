@@ -108,6 +108,12 @@ public static class FrameChoice
     private const string KeyMelee = "_acs_melee";
     private const string KeyRanged = "_acs_range";
     private const string KeyAtk = "_acs_atk";
+    // atk 也吃主手武器细分：_acs_atk.gun = 「枪的通用攻击片」。
+    // 作者不用写 combat.gun.atk.gun 这种嵌套 —— 武器是修饰维度，由主手自动带出。
+    private const string KeyAtkSword = "_acs_atk.sword";
+    private const string KeyAtkPolearm = "_acs_atk.polearm";
+    private const string KeyAtkStaff = "_acs_atk.staff";
+    private const string KeyAtkGun = "_acs_atk.gun";
     private const string KeyCmove = "_acs_cmove";
     private const string KeyHurt = "_acs_hurt";
     private const string KeyRevive = "_acs_revive";
@@ -135,6 +141,10 @@ public static class FrameChoice
     private const string KeySnowMagic = "_acs_snow.magic";
     private const string KeySnowMelee = "_acs_snow.melee";
     private const string KeySnowRanged = "_acs_snow.range";
+    private const string KeySnowAtkSword = "_acs_snow.atk.sword";
+    private const string KeySnowAtkPolearm = "_acs_snow.atk.polearm";
+    private const string KeySnowAtkStaff = "_acs_snow.atk.staff";
+    private const string KeySnowAtkGun = "_acs_snow.atk.gun";
     private const string KeySnowCmove = "_acs_snow.cmove";
     private const string KeySnowHurt = "_acs_snow.hurt";
     private const string KeySnowRevive = "_acs_snow.revive";
@@ -162,6 +172,10 @@ public static class FrameChoice
     private const string KeyMarriedMagic = "_acs_married.magic";
     private const string KeyMarriedMelee = "_acs_married.melee";
     private const string KeyMarriedRanged = "_acs_married.range";
+    private const string KeyMarriedAtkSword = "_acs_married.atk.sword";
+    private const string KeyMarriedAtkPolearm = "_acs_married.atk.polearm";
+    private const string KeyMarriedAtkStaff = "_acs_married.atk.staff";
+    private const string KeyMarriedAtkGun = "_acs_married.atk.gun";
     private const string KeyMarriedCmove = "_acs_married.cmove";
     private const string KeyMarriedHurt = "_acs_married.hurt";
     private const string KeyMarriedRevive = "_acs_married.revive";
@@ -191,6 +205,8 @@ public static class FrameChoice
     /// 1c) melee：近战窗口（低于 magic、高于 combat）先取 _acs_{prefix}.melee，
     ///    缺片时按 combat 选片回退
     /// 1d) range：远程窗口先取 _acs_{prefix}.range，缺片回退通用 atk，再落 combat
+    /// 1f) atk 回退（magic/melee/range 共用）：按主手武器先取 _acs_{prefix}.atk.{weapon}，
+    ///     缺片回退 _acs_{prefix}.atk → 无前缀同序；武器是修饰维度，扁平命名（_acs_atk.gun）
     /// 1e) cmove：战斗中移动先取 _acs_{prefix}.cmove，缺片依次回退 move → combat
     /// 2) 其它状态：_acs_{prefix}.{state}
     /// 3) 仅当 state==idle 时，才允许旧式通用片 _acs_{prefix}
@@ -204,6 +220,10 @@ public static class FrameChoice
         string? prefix = PlayState.GetPrefix(chara, snow);
         // snow/married 是状态修饰；acs_override 是整套换肤，缺片只能回当前前缀 idle
         bool lockToPrefix = prefix != null && prefix != "snow" && prefix != "married";
+
+        // 主手武器键：combat 选片与 magic/melee/range → atk 回退共用（按 uid 缓存，空手为 null）。
+        // 放在这里算一次，避免三个攻击分支各算一遍。
+        string? weaponKey = PlayState.GetMainHandCombatWeaponKey(chara);
 
         // dead 只认无前缀的 _acs_dead / _acs_die（与 PlayState.IsDeadState 同一判据）。
         // 尸体姿态不该跟着 snow / married / override 差分走 —— 那套是给活人动作准备的，
@@ -234,7 +254,7 @@ public static class FrameChoice
             }
 
             // 缺 magic 专属片：先试通用攻击片 atk（魔法也是攻击），再落 combat
-            if (TryGetAtk(suffixes, prefix, lockToPrefix, out var magicAtk)) {
+            if (TryGetAtk(suffixes, prefix, lockToPrefix, weaponKey, out var magicAtk)) {
                 return magicAtk;
             }
 
@@ -253,7 +273,7 @@ public static class FrameChoice
             }
 
             // 缺 melee 专属片：先试通用攻击片 atk（挥砍也是攻击），再落 combat
-            if (TryGetAtk(suffixes, prefix, lockToPrefix, out var meleeAtk)) {
+            if (TryGetAtk(suffixes, prefix, lockToPrefix, weaponKey, out var meleeAtk)) {
                 return meleeAtk;
             }
 
@@ -273,7 +293,7 @@ public static class FrameChoice
             // 缺 range 专属片：先试通用攻击片 atk（远程射击也是攻击），再落 combat。
             // 与 magic / melee 的回退顺序保持一致 —— 之前 range 漏了这一层，
             // 导致只做了 _acs_atk 的皮肤用枪时完全没有攻击动作。
-            if (TryGetAtk(suffixes, prefix, lockToPrefix, out var rangedAtk)) {
+            if (TryGetAtk(suffixes, prefix, lockToPrefix, weaponKey, out var rangedAtk)) {
                 return rangedAtk;
             }
 
@@ -322,10 +342,6 @@ public static class FrameChoice
             PlayState.StopCombatBegin(chara);
             state = "combat";
         }
-
-        string? weaponKey = state == "combat"
-            ? PlayState.GetMainHandCombatWeaponKey(chara)
-            : null;
 
         if (prefix != null) {
             if (state == "combat") {
@@ -472,24 +488,90 @@ public static class FrameChoice
     /// <summary>
     /// 通用攻击片 atk：magic/melee/range 缺专属片时的共享回退。
     /// 同其余状态：先试前缀专属片（snow/married/自定义 override），再试无前缀通用片。
+    ///
+    /// 武器修饰：主手武器是 sword/polearm/staff/gun 时先试 <c>atk.{weapon}</c>，
+    /// 没有该武器片才回退普通 <c>atk</c>。武器是修饰维度，作者只需写扁平的
+    /// <c>_acs_atk.gun</c>，不用写 combat.gun.atk.gun 那种嵌套名。
     /// </summary>
     private static bool TryGetAtk(
         Dictionary<string, SpriteData> suffixes,
         string? prefix,
         bool lockToPrefix,
+        string? weaponKey,
         out SpriteData? data)
     {
-        if (prefix != null && TryGetPrefixed(suffixes, prefix, "atk", out data)) {
-            return true;
+        if (prefix != null) {
+            if (weaponKey != null && TryGetAtkWeapon(suffixes, prefix, weaponKey, out data)) {
+                return true;
+            }
+
+            if (TryGetPrefixed(suffixes, prefix, "atk", out data)) {
+                return true;
+            }
         }
 
-        if (!lockToPrefix && suffixes.TryGetValue(KeyAtk, out data)) {
-            return true;
+        if (!lockToPrefix) {
+            if (weaponKey != null && suffixes.TryGetValue(AtkWeaponKey(weaponKey), out data)) {
+                return true;
+            }
+
+            if (suffixes.TryGetValue(KeyAtk, out data)) {
+                return true;
+            }
         }
 
         data = null;
         return false;
     }
+
+    private static bool TryGetAtkWeapon(
+        Dictionary<string, SpriteData> suffixes,
+        string? prefix,
+        string weaponKey,
+        out SpriteData? data)
+    {
+        if (prefix == null) {
+            return suffixes.TryGetValue(AtkWeaponKey(weaponKey), out data);
+        }
+
+        if (prefix == "snow") {
+            return suffixes.TryGetValue(SnowAtkWeaponKey(weaponKey), out data);
+        }
+
+        if (prefix == "married") {
+            return suffixes.TryGetValue(MarriedAtkWeaponKey(weaponKey), out data);
+        }
+
+        // 自定义 override：_acs_{prefix}.atk.{weapon}
+        return suffixes.TryGetValue("_acs_" + prefix + ".atk." + weaponKey, out data);
+    }
+
+    private static string AtkWeaponKey(string weaponKey)
+        => weaponKey switch {
+            "sword" => KeyAtkSword,
+            "polearm" => KeyAtkPolearm,
+            "staff" => KeyAtkStaff,
+            "gun" => KeyAtkGun,
+            _ => KeyAtk,
+        };
+
+    private static string SnowAtkWeaponKey(string weaponKey)
+        => weaponKey switch {
+            "sword" => KeySnowAtkSword,
+            "polearm" => KeySnowAtkPolearm,
+            "staff" => KeySnowAtkStaff,
+            "gun" => KeySnowAtkGun,
+            _ => "_acs_snow.atk",
+        };
+
+    private static string MarriedAtkWeaponKey(string weaponKey)
+        => weaponKey switch {
+            "sword" => KeyMarriedAtkSword,
+            "polearm" => KeyMarriedAtkPolearm,
+            "staff" => KeyMarriedAtkStaff,
+            "gun" => KeyMarriedAtkGun,
+            _ => "_acs_married.atk",
+        };
 
     private static string CombatWeaponKey(string weaponKey)
         => weaponKey switch {
