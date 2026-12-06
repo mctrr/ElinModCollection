@@ -33,6 +33,32 @@ internal class CombatPatch
     }
 
     /// <summary>
+    /// 远程攻击入口：原版真正开火的信号是 <see cref="AttackProcess.PlayRangedAnime"/>，
+    /// 而不是 <c>ActRanged.Perform</c> —— 后者还包含装弹 / 缺弹 / 恐惧等 early return，
+    /// 挂在它上面会把「装弹」误判成「射击」。
+    /// PC / NPC 同时开 range 窗口（优先级低于 magic/melee、高于 combat）；
+    /// 之前 <c>MarkActiveRanged</c> 只有定义没有调用点，range 状态永远进不去。
+    /// </summary>
+    [HarmonyPostfix]
+    [HarmonyPatch(typeof(AttackProcess), nameof(AttackProcess.PlayRangedAnime))]
+    internal static void OnPlayRangedAnime(AttackProcess __instance)
+    {
+        if (__instance is null) {
+            return;
+        }
+
+        var cc = __instance.CC;
+        if (cc is null) {
+            return;
+        }
+
+        PlayState.MarkActiveRanged(cc);
+        if (cc.IsPC) {
+            PlayState.SetRangedFaceFromTarget(cc, __instance.TC, __instance.posRangedAnime);
+        }
+    }
+
+    /// <summary>
     /// 受到真实伤害时开 hurt（受伤）动画窗口，PC / NPC 都触发。
     ///
     /// <b>只有「由角色造成」的伤害才算挨打。</b>环境 / 状态伤害（中毒、燃烧、出血、过食、

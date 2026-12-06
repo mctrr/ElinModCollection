@@ -93,6 +93,7 @@ public static class FrameChoice
     private const string KeyCombatSword = "_acs_combat.sword";
     private const string KeyCombatPolearm = "_acs_combat.polearm";
     private const string KeyCombatStaff = "_acs_combat.staff";
+    private const string KeyCombatGun = "_acs_combat.gun";
     private const string KeyWet = "_acs_wet";
     private const string KeyDrunk = "_acs_drunk";
     private const string KeyConfused = "_acs_confused";
@@ -120,6 +121,7 @@ public static class FrameChoice
     private const string KeySnowCombatSword = "_acs_snow.combat.sword";
     private const string KeySnowCombatPolearm = "_acs_snow.combat.polearm";
     private const string KeySnowCombatStaff = "_acs_snow.combat.staff";
+    private const string KeySnowCombatGun = "_acs_snow.combat.gun";
     private const string KeySnowWet = "_acs_snow.wet";
     private const string KeySnowDrunk = "_acs_snow.drunk";
     private const string KeySnowConfused = "_acs_snow.confused";
@@ -146,6 +148,7 @@ public static class FrameChoice
     private const string KeyMarriedCombatSword = "_acs_married.combat.sword";
     private const string KeyMarriedCombatPolearm = "_acs_married.combat.polearm";
     private const string KeyMarriedCombatStaff = "_acs_married.combat.staff";
+    private const string KeyMarriedCombatGun = "_acs_married.combat.gun";
     private const string KeyMarriedWet = "_acs_married.wet";
     private const string KeyMarriedDrunk = "_acs_married.drunk";
     private const string KeyMarriedConfused = "_acs_married.confused";
@@ -180,14 +183,14 @@ public static class FrameChoice
     ///
     /// 查找顺序（简化）：
     /// 1) combat：_acs_{prefix}.combat.{weapon} → _acs_{prefix}.combat → 无前缀同序
-    ///    weapon 仅 sword/polearm/staff（主手）；单套战斗动画只用 _acs_combat
+    ///    weapon 仅 sword/polearm/staff/gun（主手）；单套战斗动画只用 _acs_combat
     /// 1a) combat_begin：进入战斗的一次性起手，先于 magic/melee/range/combat；
     ///    缺片时清标记直接落 combat（不回 idle）
     /// 1b) magic：施法窗口（优先级高于 combat）先取 _acs_{prefix}.magic，
     ///    缺片时按 combat 选片回退
     /// 1c) melee：近战窗口（低于 magic、高于 combat）先取 _acs_{prefix}.melee，
     ///    缺片时按 combat 选片回退
-    /// 1d) range：远程窗口先取 _acs_{prefix}.range，缺片回退 combat
+    /// 1d) range：远程窗口先取 _acs_{prefix}.range，缺片回退通用 atk，再落 combat
     /// 1e) cmove：战斗中移动先取 _acs_{prefix}.cmove，缺片依次回退 move → combat
     /// 2) 其它状态：_acs_{prefix}.{state}
     /// 3) 仅当 state==idle 时，才允许旧式通用片 _acs_{prefix}
@@ -265,6 +268,13 @@ public static class FrameChoice
 
             if (!lockToPrefix && suffixes.TryGetValue(KeyRanged, out var baseRanged)) {
                 return baseRanged;
+            }
+
+            // 缺 range 专属片：先试通用攻击片 atk（远程射击也是攻击），再落 combat。
+            // 与 magic / melee 的回退顺序保持一致 —— 之前 range 漏了这一层，
+            // 导致只做了 _acs_atk 的皮肤用枪时完全没有攻击动作。
+            if (TryGetAtk(suffixes, prefix, lockToPrefix, out var rangedAtk)) {
+                return rangedAtk;
             }
 
             state = "combat";
@@ -460,7 +470,7 @@ public static class FrameChoice
     }
 
     /// <summary>
-    /// 通用攻击片 atk：magic/melee 缺专属片时的共享回退。
+    /// 通用攻击片 atk：magic/melee/range 缺专属片时的共享回退。
     /// 同其余状态：先试前缀专属片（snow/married/自定义 override），再试无前缀通用片。
     /// </summary>
     private static bool TryGetAtk(
@@ -486,6 +496,7 @@ public static class FrameChoice
             "sword" => KeyCombatSword,
             "polearm" => KeyCombatPolearm,
             "staff" => KeyCombatStaff,
+            "gun" => KeyCombatGun,
             _ => KeyCombat,
         };
 
@@ -494,6 +505,7 @@ public static class FrameChoice
             "sword" => KeySnowCombatSword,
             "polearm" => KeySnowCombatPolearm,
             "staff" => KeySnowCombatStaff,
+            "gun" => KeySnowCombatGun,
             _ => KeySnowCombat,
         };
 
@@ -502,6 +514,7 @@ public static class FrameChoice
             "sword" => KeyMarriedCombatSword,
             "polearm" => KeyMarriedCombatPolearm,
             "staff" => KeyMarriedCombatStaff,
+            "gun" => KeyMarriedCombatGun,
             _ => KeyMarriedCombat,
         };
 

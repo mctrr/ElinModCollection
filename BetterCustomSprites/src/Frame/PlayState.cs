@@ -1473,6 +1473,8 @@ public static class PlayState
 
     private const int SkillStaff = 103;
 
+    private const int SkillGun = 105;
+
     private const int SkillPolearm = 106;
 
     // combat 主手武器键缓存：Equip/Unequip 时刷新，避免每帧读 body/category
@@ -1546,6 +1548,10 @@ public static class PlayState
                     return "polearm";
                 case SkillStaff:
                     return "staff";
+                // 枪：原版 SKILL.weaponGun(105)。让 _acs_combat.gun 有片可命中；
+                // 只影响 combat 的武器细分，range 状态优先于 combat，互不干扰。
+                case SkillGun:
+                    return "gun";
             }
 
             // 子技能树节点也归到主武器键（如剑专精下的变体）
@@ -1559,6 +1565,10 @@ public static class PlayState
 
             if (cat.IsChildOf("staff")) {
                 return "staff";
+            }
+
+            if (cat.IsChildOf("gun")) {
+                return "gun";
             }
         }
         catch {

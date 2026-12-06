@@ -49,7 +49,9 @@ public static class AcsSuffixes
     };
 
     /// <summary>状态后面的主手武器细分（<c>combat.sword</c>）。</summary>
-    private static readonly string[] ClipWeapons = { "sword", "polearm", "staff" };
+    // gun = SKILL.weaponGun(105)：远程武器也按主手细分选片（_acs_combat.gun）。
+    // 不含 bow/crossbow：它们走 range 状态，combat 细分只覆盖枪械主手。
+    private static readonly string[] ClipWeapons = { "sword", "polearm", "staff", "gun" };
 
     /// <summary>这一段是不是 ACS 状态名。</summary>
     public static bool IsClipState(string? seg)
