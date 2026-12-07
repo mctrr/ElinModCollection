@@ -159,12 +159,21 @@ internal class RenderFramePatch
                 }
             }
 
-            // ④ 静态 _bcs_combat：2.5.0 NPC 路径的实际顺序就是它压过 clip，保持一致。
+            // ④ 静态战斗图。两个来源，条件指针优先：
+            //    ④a v2 条件指针（ini 的「角色id = [mod id/文件夹] 图id」）：只在确认当前生效
+            //        底图来自该 mod 包时才切，避免别的美化后加载覆盖底图后画风突变。
+            //    ④b v1 原生 _bcs_combat / 皮肤映射：2.5.0 NPC 路径的实际顺序就是它压过 clip。
             //    进出战斗都由本体 OnRender 触发 ReloadSprite，不再需要 _combatSpriteActors 记账。
-            var replacer = __instance.spriteReplacer ?? __instance.sourceCard?.replacer;
-            if (PcSkinPatch.TryGetStaticCombatData(__instance, replacer, out var combatData)
-                && combatData is not null) {
-                answer = combatData;
+            if (StaticCombatCatalog.TryGetConditionalCombat(__instance, out var conditionalCombat)
+                && conditionalCombat is not null) {
+                answer = conditionalCombat;
+            }
+            else {
+                var replacer = __instance.spriteReplacer ?? __instance.sourceCard?.replacer;
+                if (PcSkinPatch.TryGetStaticCombatData(__instance, replacer, out var combatData)
+                    && combatData is not null) {
+                    answer = combatData;
+                }
             }
 
             // ⑤ 其余保留 __result：_snow / _dirN / 皮肤底图 / 别人 mod 的 states 继续生效。

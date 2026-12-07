@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using ACS.API;
+using ACS.Frame;
 
 namespace ACS.Skin;
 
@@ -27,6 +28,28 @@ internal static class StaticCombatCatalog
     private static readonly Dictionary<string, string> StaticCombatByBase =
         new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// v2 条件映射：角色行 id（如 objC_818）→ 来源指针（mod id + 文件夹 + 图 id）。
+    /// 与 v1 的区别：v1 的 key 是皮肤 id、无条件写进 dictSkins；v2 的 key 是<b>角色 id</b>，
+    /// 只在渲染时确认「当前生效的底图确实来自该 mod 包」才切战斗图 ——
+    /// 否则一个 mod 的 Texture Replace 被加载更晚的美化覆盖后，战斗会突然变回另一套画风。
+    /// </summary>
+    private static readonly Dictionary<string, CombatPointer> ConditionalByChara =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    internal readonly struct CombatPointer
+    {
+        public readonly string ModId;
+        public readonly string Folder;
+        public readonly string ImageId;
+        public CombatPointer(string modId, string folder, string imageId)
+        {
+            ModId = modId;
+            Folder = folder;
+            ImageId = imageId;
+        }
+    }
+
     /// <summary>已读入的 ini 路径 → 上次读到的写入时间（判要不要重读）。</summary>
     private static readonly Dictionary<string, DateTime> StaticCombatFiles =
         new(StringComparer.OrdinalIgnoreCase);
@@ -45,6 +68,8 @@ internal static class StaticCombatCatalog
         StaticCombatFiles.Clear();
         _staticCombatHadFile = false;
         StaticCombatWarned.Clear();
+        ConditionalByChara.Clear();
+        ResolvedCache.Clear();
     }
 
     /// <summary>
@@ -147,8 +172,10 @@ internal static class StaticCombatCatalog
         try {
             var paths = CollectStaticMapPaths(extraSkinDirs);
             if (paths.Count == 0) {
-                if (StaticCombatByBase.Count > 0 || _staticCombatHadFile) {
+                if (StaticCombatByBase.Count > 0 || ConditionalByChara.Count > 0 || _staticCombatHadFile) {
                     StaticCombatByBase.Clear();
+                    ConditionalByChara.Clear();
+                    ResolvedCache.Clear();
                     StaticCombatFiles.Clear();
                     _staticCombatHadFile = false;
                     AcsMod.Log($"static combat map cleared (no {StaticMapFileName})");
@@ -162,6 +189,8 @@ internal static class StaticCombatCatalog
             }
 
             StaticCombatByBase.Clear();
+            ConditionalByChara.Clear();
+            ResolvedCache.Clear();
             StaticCombatFiles.Clear();
             int totalRows = 0;
             int skippedDup = 0;
@@ -250,6 +279,8 @@ internal static class StaticCombatCatalog
                     }
 
                     TryAddDir(Path.Combine(pkg.dirInfo.FullName, "Skin"));
+                    // v2 指针语法的 ini 放包根（它不是皮肤图，不属于 Skin 目录）。
+                    TryAddDir(pkg.dirInfo.FullName);
                 }
             }
         }
@@ -299,8 +330,18 @@ internal static class StaticCombatCatalog
                 continue;
             }
 
-            string baseId = NormalizeStaticMapId(line.Substring(0, eq));
-            string sourceId = NormalizeStaticMapId(line.Substring(eq + 1));
+            string left = line.Substring(0, eq).Trim();
+            string right = line.Substring(eq + 1).Trim();
+
+            // v2 条件指针：角色id = [mod id/文件夹] 图id
+            // 左边是「角色行 id」（objC_818），不是皮肤 id；只有渲染时确认生效底图
+            // 来自该 mod 包才切战斗图。旧格式（无 []）继续当作 v1 皮肤映射。
+            if (TryParseCombatPointer(left, right, path, ref totalRows)) {
+                continue;
+            }
+
+            string baseId = NormalizeStaticMapId(left);
+            string sourceId = NormalizeStaticMapId(right);
             if (baseId.IsEmpty() || sourceId.IsEmpty()) {
                 continue;
             }
@@ -329,7 +370,46 @@ internal static class StaticCombatCatalog
     }
 
     /// <summary>
-    /// ini 里手写的皮肤名：去引号/空白，再走 <see cref="SkinIndex.NormalizeId"/> 的<b>同一套</b>
+    /// 解析 v2 条件指针行：<c>角色id = [mod id/文件夹] 图id</c>。
+    /// mod id 来自包 package.xml 的 &lt;id&gt;，与工坊数字无关；文件夹名在 mod 包根下找
+    /// （如 <c>[NJYM_ServantsofGods_Replace/Armed Option] objC_818</c>）。
+    /// </summary>
+    private static bool TryParseCombatPointer(string left, string right, string path, ref int totalRows)
+    {
+        if (right.Length == 0 || right[0] != '[') {
+            return false;
+        }
+
+        int close = right.IndexOf(']');
+        if (close < 0) {
+            return false;
+        }
+
+        string charaId = left.Trim().Trim('"');
+        string inside = right.Substring(1, close - 1).Trim();
+        string imageId = right.Substring(close + 1).Trim().Trim('"');
+        if (charaId.IsEmpty() || inside.IsEmpty() || imageId.IsEmpty()) {
+            return false;
+        }
+
+        int slash = inside.IndexOf('/');
+        string modId = slash > 0 ? inside.Substring(0, slash).Trim() : inside;
+        string folder = slash > 0 ? inside.Substring(slash + 1).Trim() : string.Empty;
+        if (modId.IsEmpty() || folder.IsEmpty()) {
+            AcsMod.Warn($"static combat pointer '{charaId}' needs [modId/folder] in {path}");
+            return true; // 形态是 v2，即便写错也不退回 v1 解析
+        }
+
+        // 用角色行 id 原样做 key（不剥 _acs_/_bcs_combat —— objC_818 本身就干净）。
+        if (ConditionalByChara.ContainsKey(charaId)) {
+            AcsMod.Warn($"static combat pointer duplicate chara '{charaId}' in {path}");
+            return true;
+        }
+
+        ConditionalByChara[charaId] = new CombatPointer(modId, folder, imageId);
+        totalRows++;
+        return true;
+    }
     /// 归一（去目录 / 扩展名 / <c>#N</c> / <c>_acs_*</c> / <c>_bcs_combat</c>）。
     /// 以前这里另有一份弱化版归一（只去目录和扩展名），是 F6 的第二份实现。
     /// </summary>
@@ -413,5 +493,147 @@ internal static class StaticCombatCatalog
             $"static combat map source '{sourceId}' not found (first base '{firstBaseId}')"
             + " — 源皮肤名与 bcs_static_map.ini 不一致；请核对名字（含多余空格）"
             + " 或把该行从 ini 里去掉");
+    }
+
+    // ---- v2 条件战斗图（按角色行 id + 生效底图来源）----
+
+    private sealed class ResolvedPointer
+    {
+        public string ModRoot = string.Empty;
+        public SpriteData? Data;
+        public DateTime DataMtime;
+    }
+
+    private static readonly Dictionary<string, ResolvedPointer> ResolvedCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 渲染热路径：这个角色此刻有没有符合条件指针战斗图。
+    ///
+    /// 两个条件缺一不可：
+    ///   ① 角色行 id（sourceCard.idSprite）命中 ini 左边；
+    ///   ② 当前<b>真正生效</b>的 Texture Replace 底图（texMap[objC].dictReplace[818].file）
+    ///      落在指针声明的 mod 包目录内 —— 若被加载更晚的美化覆盖，底图来自别的包，
+    ///      战斗就不再切这张图，避免画风突变。
+    /// </summary>
+    internal static bool TryGetConditionalCombat(Chara? owner, out SpriteData? data)
+    {
+        data = null;
+        if (owner is null || ConditionalByChara.Count == 0) {
+            return false;
+        }
+
+        try {
+            // 只在战斗视觉态切；否则平时站立也会顶着战斗差分。
+            if (!PlayState.IsCombatVisual(owner)) {
+                return false;
+            }
+
+            string rowRaw = owner.sourceCard?.idSprite ?? string.Empty;
+            if (rowRaw.IsEmpty()) {
+                return false;
+            }
+
+            string rowId = SkinIndex.NormalizeId(rowRaw);
+            if (!ConditionalByChara.TryGetValue(rowId, out var pointer)) {
+                return false;
+            }
+
+            // ② 生效底图来源判定。
+            if (!ActiveReplaceIsFromMod(rowId, pointer.ModId, out string modRoot)) {
+                return false;
+            }
+
+            // 图路径 = <mod 包根>/<文件夹>/<图id>.png（无扩展名存进 SpriteData.path）。
+            string png = Path.Combine(modRoot, pointer.Folder, pointer.ImageId + ".png");
+            if (!File.Exists(png)) {
+                return false;
+            }
+
+            var mtime = File.GetLastWriteTimeUtc(png);
+            if (!ResolvedCache.TryGetValue(rowId, out var resolved)) {
+                resolved = new ResolvedPointer();
+                ResolvedCache[rowId] = resolved;
+            }
+
+            if (resolved.Data is null || resolved.DataMtime != mtime
+                || !string.Equals(resolved.Data.path, Path.ChangeExtension(png, null), StringComparison.OrdinalIgnoreCase)) {
+                var fresh = new SpriteData { path = Path.ChangeExtension(png, null) };
+                fresh.Init();
+                resolved.Data = fresh;
+                resolved.DataMtime = mtime;
+                resolved.ModRoot = modRoot;
+            }
+
+            data = resolved.Data;
+            return true;
+        }
+        catch (Exception ex) {
+            AcsMod.WarnThrottled("[BCS] conditional combat", ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 当前生效的 Texture Replace 底图是否来自 <paramref name="modId"/> 的包。
+    /// objC_818 → key=objC / index=818（原版 TryAddReplace 按 '_' 拆两段）。
+    /// 用包 id 而不是工坊数字：<c>pkg.id</c> 对应 package.xml 的 &lt;id&gt;，稳定可搬。
+    /// </summary>
+    private static bool ActiveReplaceIsFromMod(string rowId, string modId, out string modRoot)
+    {
+        modRoot = string.Empty;
+        try {
+            var mods = ModManager.Instance;
+            var packages = mods?.packages;
+            if (packages is null) {
+                return false;
+            }
+
+            string? root = null;
+            foreach (var pkg in packages) {
+                if (pkg is null || !pkg.activated || pkg.dirInfo is null) {
+                    continue;
+                }
+
+                if (string.Equals(pkg.id, modId, StringComparison.OrdinalIgnoreCase)) {
+                    root = Path.GetFullPath(pkg.dirInfo.FullName);
+                    break;
+                }
+            }
+
+            if (root.IsEmpty()) {
+                return false;
+            }
+
+            // 生效底图：rowId 拆 key/index，查 texMap[key].dictReplace[index].file。
+            int under = rowId.IndexOf('_');
+            if (under <= 0) {
+                return false;
+            }
+
+            string key = rowId.Substring(0, under);
+            if (!int.TryParse(rowId.Substring(under + 1), out int index)) {
+                return false;
+            }
+
+            var textures = EClass.core.textures;
+            var texMap = textures?.texMap;
+            if (texMap is null || !texMap.TryGetValue(key, out var td) || td is null) {
+                return false;
+            }
+
+            var replace = td.dictReplace.TryGetValue(index);
+            string? activePath = replace?.file?.FullName;
+            if (activePath.IsEmpty()) {
+                return false;
+            }
+
+            string full = Path.GetFullPath(activePath!);
+            modRoot = root!;
+            return full.StartsWith(root!, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception) {
+            return false;
+        }
     }
 }
