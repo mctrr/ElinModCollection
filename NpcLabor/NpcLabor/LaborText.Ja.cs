@@ -300,6 +300,7 @@ internal static partial class LaborText
         ["town.busy.process"] = "{0}の最中だ",
         ["town.busy.coCraft"] = "製作を手伝っている最中だ",
         ["town.busy.craft"] = "拠点の生産に就いている",
+        ["town.busy.pdispatch"] = "常駐派遣の最中だ",
 
         ["craft.note.missing"] = "材料不足：{0}",
         ["craft.note.notHome"] = "自分の拠点でのみ作業する",

@@ -87,7 +87,7 @@ internal static partial class PermanentDispatchManager
                 nextMissionId = _nextMissionId,
                 lastSeenWorldRaw = CurrentRawDate(),
             };
-            File.WriteAllText(path, JsonConvert.SerializeObject(data, Formatting.Indented));
+            SaveFile.Write(path, JsonConvert.SerializeObject(data, Formatting.Indented));
             Plugin.LogDebug("pdispatch saved " + Missions.Count + " -> " + path);
         }
         catch (Exception ex)
@@ -115,13 +115,12 @@ internal static partial class PermanentDispatchManager
         try
         {
             string? path = SavePath();
-            if (path == null || !File.Exists(path))
+            if (path == null)
             {
                 return;
             }
 
-            PermanentDispatchSaveData? data =
-                JsonConvert.DeserializeObject<PermanentDispatchSaveData>(File.ReadAllText(path));
+            PermanentDispatchSaveData? data = SaveFile.TryLoad<PermanentDispatchSaveData>(path);
             if (data == null)
             {
                 return;

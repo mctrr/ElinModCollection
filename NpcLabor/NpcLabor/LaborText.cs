@@ -317,6 +317,7 @@ internal static partial class LaborText
         ["town.busy.process"] = "正在{0}中",
         ["town.busy.coCraft"] = "正在协助制造中",
         ["town.busy.craft"] = "正在据点生产中",
+        ["town.busy.pdispatch"] = "正在常驻派遣中",
 
         ["craft.note.missing"] = "缺材料：{0}",
         ["craft.note.notHome"] = "要在自己的据点里才会动手",
@@ -865,6 +866,7 @@ internal static partial class LaborText
         ["town.busy.process"] = "{0} in progress",
         ["town.busy.coCraft"] = "Currently assisting craft",
         ["town.busy.craft"] = "Currently working at base production",
+        ["town.busy.pdispatch"] = "Posted on permanent dispatch",
 
         ["craft.note.missing"] = "needs {0}",
         ["craft.note.notHome"] = "only works at your own base",
@@ -1153,6 +1155,16 @@ internal static partial class LaborText
     static string? _pickedLang;
     static Dictionary<string, string>? _picked;
 
+    // Resolved once, then reused forever. The old probe allocated a string[] and ran up to
+    // ten reflection lookups on every T() call, and T() runs dozens of times per frame
+    // while a note is being built. Bootstrap can call T() before Lang.Init, so a miss is
+    // retried on a timer instead of being cached as "no language".
+    static readonly string[] LangMemberNames = { "langCode", "lang", "id", "current", "Current" };
+    static string? _langCode;
+    static float _nextLangProbe;
+    static System.Reflection.MemberInfo[]? _langMembers;
+    static bool _langMembersProbed;
+
     static Dictionary<string, string> PickTable()
     {
         // Trust Lang.langCode alone: Lang.Init assigns it straight from the
@@ -1204,48 +1216,89 @@ internal static partial class LaborText
 
     static string? ProbeLangCode()
     {
-        // Try common static members on Lang.
+        if (!string.IsNullOrEmpty(_langCode))
+        {
+            return _langCode;
+        }
+
+        // Retry at most once a second while Lang is still booting.
+        float now = UnityEngine.Time.realtimeSinceStartup;
+        if (now < _nextLangProbe)
+        {
+            return null;
+        }
+
+        _nextLangProbe = now + 1f;
+
+        string? found = null;
+        foreach (System.Reflection.MemberInfo m in ResolveLangMembers())
+        {
+            string? s = ReadStaticMember(m);
+            if (!string.IsNullOrEmpty(s))
+            {
+                found = s;
+                break;
+            }
+        }
+
+        found ??= ReadLangCodeFromCore();
+        if (!string.IsNullOrEmpty(found))
+        {
+            _langCode = found;
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    /// Every static member on Lang that could carry the language code, resolved once.
+    /// Field/property lookups used to run on each T() call; T() is called dozens of
+    /// times per frame while a note is built, so the result is kept.
+    /// </summary>
+    static System.Reflection.MemberInfo[] ResolveLangMembers()
+    {
+        if (_langMembersProbed)
+        {
+            return _langMembers ?? Array.Empty<System.Reflection.MemberInfo>();
+        }
+
+        Type? langType = null;
         try
         {
-            Type? langType = typeof(EClass).Assembly.GetType("Lang")
-                ?? Type.GetType("Lang");
-            if (langType != null)
-            {
-                foreach (string name in new[] { "langCode", "lang", "id", "current", "Current" })
-                {
-                    try
-                    {
-                        var f = langType.GetField(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-                        if (f != null)
-                        {
-                            object? v = f.GetValue(null);
-                            string? s = v as string ?? v?.ToString();
-                            if (!string.IsNullOrEmpty(s))
-                            {
-                                return s;
-                            }
-                        }
-                    }
-                    catch
-                    {
-                    }
+            langType = typeof(EClass).Assembly.GetType("Lang") ?? Type.GetType("Lang");
+        }
+        catch
+        {
+            langType = null;
+        }
 
-                    try
-                    {
-                        var prop = langType.GetProperty(name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-                        if (prop != null)
-                        {
-                            object? v = prop.GetValue(null, null);
-                            string? s = v as string ?? v?.ToString();
-                            if (!string.IsNullOrEmpty(s))
-                            {
-                                return s;
-                            }
-                        }
-                    }
-                    catch
-                    {
-                    }
+        // Type not loadable yet: leave the probe open so a later call can resolve it.
+        if (langType == null)
+        {
+            return Array.Empty<System.Reflection.MemberInfo>();
+        }
+
+        _langMembersProbed = true;
+        var found = new List<System.Reflection.MemberInfo>();
+
+        try
+        {
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Public
+                | System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.Static;
+
+            foreach (string name in LangMemberNames)
+            {
+                System.Reflection.FieldInfo? f = langType.GetField(name, flags);
+                if (f != null)
+                {
+                    found.Add(f);
+                }
+
+                System.Reflection.PropertyInfo? p = langType.GetProperty(name, flags);
+                if (p != null)
+                {
+                    found.Add(p);
                 }
             }
         }
@@ -1253,10 +1306,32 @@ internal static partial class LaborText
         {
         }
 
-        // Fallback: core config.lang if present.
+        return _langMembers = found.ToArray();
+    }
+
+    static string? ReadStaticMember(System.Reflection.MemberInfo m)
+    {
         try
         {
-            object? core = typeof(EClass).GetField("core", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)?.GetValue(null);
+            object? v = m is System.Reflection.FieldInfo f
+                ? f.GetValue(null)
+                : ((System.Reflection.PropertyInfo)m).GetValue(null, null);
+            return v as string ?? v?.ToString();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Fallback: EClass.core.config.lang, used when no Lang member yielded a code.</summary>
+    static string? ReadLangCodeFromCore()
+    {
+        try
+        {
+            object? core = typeof(EClass).GetField("core",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.Static)?.GetValue(null);
             if (core != null)
             {
                 object? cfg = core.GetType().GetField("config")?.GetValue(core)

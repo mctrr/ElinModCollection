@@ -182,7 +182,7 @@ internal static partial class TownLaborManager
                 shopInvestWeeks = new Dictionary<string, int>(ShopInvestMonth),
             };
             string json = JsonConvert.SerializeObject(data, Formatting.Indented);
-            File.WriteAllText(path, json);
+            SaveFile.Write(path, json);
             Plugin.LogDebug("townlabor saved " + Missions.Count + " -> " + path);
         }
         catch (Exception ex)
@@ -199,14 +199,13 @@ internal static partial class TownLaborManager
         try
         {
             string? path = SavePath();
-            if (path == null || !File.Exists(path))
+            if (path == null)
             {
-                Plugin.LogDebug("townlabor load: no file");
+                Plugin.LogDebug("townlabor load: no save path");
                 return;
             }
 
-            string json = File.ReadAllText(path);
-            TownLaborSaveData? data = JsonConvert.DeserializeObject<TownLaborSaveData>(json);
+            TownLaborSaveData? data = SaveFile.TryLoad<TownLaborSaveData>(path);
             if (data?.missions == null)
             {
                 return;

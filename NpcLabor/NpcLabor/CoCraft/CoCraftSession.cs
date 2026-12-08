@@ -296,13 +296,17 @@ internal static class CoCraftSession
     /// </summary>
     internal static int AdjustCostSp(int baseSp)
     {
-        if (!Active)
+        // Zero-stamina recipes must stay at zero. The lower clamp of 1 is a
+        // "never cut below 1" floor for recipes that actually cost stamina;
+        // applying it to a vanilla zero cost makes the mod charge stamina for
+        // recipes the game treats as free (Workshop report, 2026-11-19).
+        if (!Active || baseSp <= 0)
         {
             return baseSp;
         }
 
         int cut = Mathf.FloorToInt(NpcSkill * NpcSpPerSkill);
-        return Mathf.Clamp(baseSp - cut, 1, Mathf.Max(1, baseSp));
+        return Mathf.Clamp(baseSp - cut, 1, baseSp);
     }
 
     internal static void AddNpcExpGranted(int amount)

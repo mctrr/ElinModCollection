@@ -161,6 +161,8 @@ internal static partial class DungeonDispatchManager
             return;
         }
 
+        QuestTrackerSupport.EnsureQuestSourceId("npclabor_dispatch_" + mission.missionId);
+
         try
         {
             // Guard: never Start if a live pin already exists for this mission.
@@ -516,6 +518,7 @@ internal static void RefreshTrackerQuests()
 
             foreach (DungeonDispatchMission m in Missions)
             {
+                QuestTrackerSupport.EnsureQuestSourceId("npclabor_dispatch_" + m.missionId);
                 bool has = false;
                 try
                 {

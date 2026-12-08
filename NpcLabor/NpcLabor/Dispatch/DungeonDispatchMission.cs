@@ -79,6 +79,14 @@ internal sealed class DungeonDispatchMission
     [JsonProperty]
     public bool isRandomSite;
 
+    /// <summary>
+    /// Set (and flushed) immediately before the haul is handed to the player, so a crash
+    /// between "rewards sent" and "mission removed" cannot pay the same mission twice.
+    /// A loaded mission carrying this flag is cleaned up without delivering again.
+    /// </summary>
+    [JsonProperty]
+    public bool delivered;
+
     /// <summary>Virtual region outing (plain/forest/beach/mountain), not a real zone.</summary>
     [JsonProperty]
     public bool isRegion;

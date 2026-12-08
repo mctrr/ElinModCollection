@@ -184,6 +184,8 @@ internal static partial class TownLaborManager
             return;
         }
 
+        QuestTrackerSupport.EnsureQuestSourceId("npclabor_townlabor_" + mission.missionId);
+
         try
         {
             // Guard: never Start if a live pin already exists.
@@ -379,6 +381,7 @@ internal static partial class TownLaborManager
 
             foreach (TownLaborMission m in Missions)
             {
+                QuestTrackerSupport.EnsureQuestSourceId("npclabor_townlabor_" + m.missionId);
                 bool has = false;
                 if (qm?.list != null)
                 {

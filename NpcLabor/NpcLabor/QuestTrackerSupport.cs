@@ -1,3 +1,5 @@
+using System;
+
 namespace NpcLabor;
 
 /// <summary>
@@ -15,6 +17,38 @@ namespace NpcLabor;
 /// </summary>
 internal static class QuestTrackerSupport
 {
+    /// <summary>
+    /// CWL's post-load cleanup (and the same cleanup merged into newer Elin builds)
+    /// deletes every quest whose id is missing from sources.quests.map. That event
+    /// fires after Game.OnLoad, so code-only tracker pins created by our Load() are
+    /// removed while the JSON mission survives -> "abandon job" prompt with no quest.
+    /// Register a minimal source row for each synthetic id so the pin passes the
+    /// validity check. No-op when the id already exists.
+    /// </summary>
+    internal static void EnsureQuestSourceId(string? id)
+    {
+        if (string.IsNullOrEmpty(id))
+        {
+            return;
+        }
+
+        try
+        {
+            SourceQuest? quests = EClass.sources?.quests;
+            if (quests?.map == null || quests.map.ContainsKey(id!))
+            {
+                return;
+            }
+
+            quests.map[id!] = new SourceQuest.Row
+            {
+                id = id,
+                drama = Array.Empty<string>(),
+            };
+        }
+        catch (System.Exception ex) { Plugin.LogDebug("QuestTrackerSupport.EnsureQuestSourceId: " + ex.Message); }
+    }
+
     /// <summary>
     /// The shared display row. <paramref name="fallback"/> is the caller's
     /// <c>base.source</c>: used both when the row is absent and when the lookup

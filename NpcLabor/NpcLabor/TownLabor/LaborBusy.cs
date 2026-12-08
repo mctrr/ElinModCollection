@@ -1,6 +1,7 @@
 using NpcLabor.CoCraft;
 using NpcLabor.Craft;
 using NpcLabor.Dispatch;
+using NpcLabor.PermanentDispatch;
 using NpcLabor.Process;
 
 namespace NpcLabor.TownLabor;
@@ -54,6 +55,15 @@ internal static class LaborBusy
             Name = CraftSlice,
             Holds = uid => CraftManager.Has(uid),
             Reason = () => NpcLabor.LaborText.T("town.busy.craft"),
+        },
+        new SliceProbe
+        {
+            // Permanent posting living in another town. Its worker keeps IsPCFaction and
+            // homeBranch, so LaborRoster.IsInPool still offers them on every board - this
+            // probe is the only thing that stops a second slice from claiming them.
+            Name = "pdispatch",
+            Holds = uid => PermanentDispatchManager.IsBusy(uid),
+            Reason = () => NpcLabor.LaborText.T("town.busy.pdispatch"),
         },
     };
 

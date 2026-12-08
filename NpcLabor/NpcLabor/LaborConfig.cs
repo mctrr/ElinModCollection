@@ -346,7 +346,16 @@ internal static class LaborConfig
 
         try
         {
-            System.IO.File.WriteAllText(path, JsonConvert.SerializeObject(_data, Formatting.Indented));
+            if (!SaveFile.Write(path, JsonConvert.SerializeObject(_data, Formatting.Indented)))
+            {
+                // Keep the pending flag so TickAutoSave retries, but push the throttle
+                // window out: a read-only or full disk would otherwise log a warning
+                // every 0.4s for the rest of the session.
+                _lastWrite = Time.realtimeSinceStartup + SaveFailureBackoffSeconds;
+                _writePending = true;
+                return;
+            }
+
             _lastWrite = Time.realtimeSinceStartup;
             _writePending = false;
         }
@@ -405,8 +414,7 @@ internal static class LaborConfig
                 return;
             }
 
-            string json = System.IO.File.ReadAllText(path);
-            LaborConfigFile? file = JsonConvert.DeserializeObject<LaborConfigFile>(json);
+            LaborConfigFile? file = SaveFile.TryLoad<LaborConfigFile>(path);
             if (file == null)
             {
                 Plugin.LogWarn("labor_config.json empty; using defaults.");
@@ -471,6 +479,9 @@ internal static class LaborConfig
 
     /// <summary>How long a slider must sit still before the throttled write lands.</summary>
     const float SaveThrottleSeconds = 0.4f;
+
+    /// <summary>Retry gap after a failed write, so a locked disk cannot spam the log.</summary>
+    const float SaveFailureBackoffSeconds = 5f;
 
     static string ResolveConfigPath()
     {

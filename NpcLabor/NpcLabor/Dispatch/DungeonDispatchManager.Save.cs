@@ -110,7 +110,7 @@ internal static partial class DungeonDispatchManager
                 lastSeenWorldRaw = CurrentWorldRaw(),
             };
             string json = JsonConvert.SerializeObject(data, Formatting.Indented);
-            File.WriteAllText(path, json);
+            SaveFile.Write(path, json);
             Plugin.LogDebug("dispatch saved " + Missions.Count + " -> " + path);
         }
         catch (Exception ex)
@@ -127,14 +127,18 @@ internal static partial class DungeonDispatchManager
         try
         {
             string? path = SavePath();
-            if (path == null || !File.Exists(path))
+            if (path == null)
+            {
+                Plugin.LogDebug("dispatch load: no save path");
+                return;
+            }
+
+            DungeonDispatchSaveData? data = SaveFile.TryLoad<DungeonDispatchSaveData>(path);
+            if (data == null)
             {
                 Plugin.LogDebug("dispatch load: no file");
                 return;
             }
-
-            string json = File.ReadAllText(path);
-            DungeonDispatchSaveData? data = JsonConvert.DeserializeObject<DungeonDispatchSaveData>(json);
             if (data?.missions == null && (data?.lastPresets == null || data.lastPresets.Count == 0))
             {
                 return;
@@ -145,14 +149,11 @@ internal static partial class DungeonDispatchManager
                 for (int i = 0; i < data.lastPresets.Count; i++)
                 {
                     DungeonDispatchLastPreset p = data.lastPresets[i];
+                    // uidMembers == null means a preset written by an older build without
+                    // that field; there is nothing to restore, so it is dropped here.
                     if (p == null || string.IsNullOrEmpty(p.key) || p.uidMembers == null || p.uidMembers.Count == 0)
                     {
                         continue;
-                    }
-
-                    if (p.uidMembers == null)
-                    {
-                        p.uidMembers = new List<int>();
                     }
 
                     LastPresets.Add(p);
@@ -174,6 +175,41 @@ internal static partial class DungeonDispatchManager
                 m.EnsureMemberList();
                 if (m.MemberCount <= 0)
                 {
+                    continue;
+                }
+
+                if (m.delivered)
+                {
+                    // The haul was already handed out, then the game died before the
+                    // mission was removed. Cleaning up here is what keeps that window
+                    // from paying the same mission twice; never deliver again.
+                    Plugin.LogWarn("dispatch load: mission " + m.missionId
+                        + " was delivered before shutdown; dropping it without re-paying");
+                    try
+                    {
+                        Zone? deliveredHome = m.GetHomeZone();
+                        foreach (Chara c in m.GetMembers())
+                        {
+                            try
+                            {
+                                ClearDispatchedFlags(c);
+                                if (deliveredHome != null)
+                                {
+                                    c.MoveZone(deliveredHome, ZoneTransition.EnterState.Return);
+                                }
+                                else if (c.homeZone != null)
+                                {
+                                    c.MoveZone(c.homeZone);
+                                }
+                            }
+                            catch (System.Exception __e) { Plugin.LogDebug("dispatch load delivered cleanup: " + __e.Message); }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Plugin.LogWarn("dispatch load delivered cleanup: " + ex.Message);
+                    }
+
                     continue;
                 }
 

@@ -251,8 +251,6 @@ internal static class TownLaborRewards
             {
                 try
                 {
-                    // 下沉到 ElementContainer.ModExp(int,float,bool)：两版签名一致，绕开 Card.ModExp 的
-                    // (int,int)→(int,float) 本体改动，一个 DLL 兼容稳定版与夜间版。Chara.isChara 恒 true，语义等价。
                     worker.elements.ModExp(mission.skillId, exp);
                 }
                 catch (Exception ex)

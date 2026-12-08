@@ -951,7 +951,7 @@ internal static class CraftManager
                 return;
             }
 
-            File.WriteAllText(path, JsonConvert.SerializeObject(Jobs, Formatting.Indented));
+            SaveFile.Write(path, JsonConvert.SerializeObject(Jobs, Formatting.Indented));
         }
         catch (Exception ex)
         {
@@ -967,12 +967,12 @@ internal static class CraftManager
         try
         {
             string? path = SavePath();
-            if (path == null || !File.Exists(path))
+            if (path == null)
             {
                 return;
             }
 
-            List<CraftJob>? jobs = JsonConvert.DeserializeObject<List<CraftJob>>(File.ReadAllText(path));
+            List<CraftJob>? jobs = SaveFile.TryLoad<List<CraftJob>>(path);
             if (jobs != null)
             {
                 Jobs = jobs;

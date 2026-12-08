@@ -256,10 +256,28 @@ if (m.hoursLeft <= 0)
 
         Zone? home = m.GetHomeZone();
 
+        // Mark the delivery intent BEFORE handing anything out, and flush it. The previous
+        // order (Deliver, then Remove) left a window where a crash between the two paid the
+        // same haul on the next tick. Now the worst case is "marked but not delivered",
+        // which drops the reward instead of duplicating it - and says so in the log.
+        bool alreadyDelivered = m.delivered;
+        if (!alreadyDelivered)
+        {
+            m.delivered = true;
+            try
+            {
+                Save();
+            }
+            catch (Exception ex)
+            {
+                Plugin.LogWarn("dispatch settle mark: " + ex.Message);
+            }
+        }
+
         // Sync tracker to current harvest gate, then deliver (mail qty == details).
         try
         {
-            if (m.isRegion)
+            if (m.isRegion && !alreadyDelivered)
             {
                 DungeonDispatchRewards.TickPartialLoot(branch, m);
             }
@@ -268,14 +286,14 @@ if (m.hoursLeft <= 0)
 // Deliver first so lootLog is rewritten from real stacks while mission still exists.
         try
         {
-            if (branch != null)
+            if (branch != null && !alreadyDelivered)
             {
                 DungeonDispatchRewards.Deliver(branch, m, kind);
             }
         }
         catch (Exception ex)
         {
-            Plugin.LogWarn("dispatch deliver: " + ex.Message);
+            Plugin.LogError("dispatch deliver failed, mission dropped without retry: " + ex.Message);
         }
 
         // Then drop mission + tracker pin (force untrack + WidgetQuestTracker.Refresh).
